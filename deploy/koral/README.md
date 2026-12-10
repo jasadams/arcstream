@@ -57,9 +57,8 @@ restarts the profile job, then the identity and unified jobs, then the sessions 
 (default 2400) so event time passes the 30-minute session gap and sessions close, runs
 `koral/subscription-check.mjs`, stops the producer and waits `DRAIN` seconds (default 120).
 
-`subscription-check.mjs` (Node 22 or newer) subscribes to the query API's `profileUpdates` over
-`graphql-transport-ws` at `ws://localhost:8080/graphql/ws` and succeeds when a profile update
-arrives; it needs the producer running.
+`subscription-check.mjs` (Node 22 or newer) subscribes to the query API's `profileUpdates` and `liveEvents` over
+`graphql-transport-ws` at `ws://localhost:8080/graphql/ws` and succeeds when both have delivered; it needs the producer running.
 
 `verify.py` (`KORAL_IMAGE` and `FLAREDB_URL` name the Koral image and FlareDB) checks:
 
@@ -76,6 +75,18 @@ arrives; it needs the producer running.
    unified-events (repeats included), its `sessions` table has exactly the records of
    session-events, and its `profiles` table has, for every user, the last profile in
    profile-updates (all 22 fields).
+
+`verify.py` also checks that every reference session whose end time plus the 30-minute gap is
+at or before the sessions job's watermark (latest unified event time minus 5 seconds) is in
+session-events, and that raw-events holds at least the events the producer acknowledged. The
+producer logs its running total only every 10 seconds, so `verify.py` uses a lower bound: the
+last reported `events=N` of each run segment minus every `Kafka send error`; events sent after
+the last report are not counted, so a loss smaller than about ten seconds of events is not
+detected. `subscription-check.mjs` requires both `profileUpdates` and `liveEvents` to deliver.
+
+This stack run does not exercise identity merges: the producer rarely makes one in a short run
+(see `identity-merges` staying empty). Koral's `tests/it/identity.rs` checks the identity and
+merges SQL against a Flink oracle and across a restart.
 
 Delivery is at-least-once: after a crash some events reach unified-events twice, and profiles
 count them twice (Koral KOR-54). FlareDB's `events` table keeps those duplicate events too (it

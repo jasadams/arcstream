@@ -6,6 +6,8 @@ or job kill and restart loses no data"). Run from deploy/ with the event produce
 
 Environment: KORAL_IMAGE (default koral:main), FLAREDB_URL (default http://localhost:8099).
 
+0. Raw events the broker acknowledged: raw-events holds at least the producer's acknowledged
+   total, taken from its logs (see acknowledged_lower_bound).
 1. Raw events -> unified-events: every raw event_id reaches unified-events, and every
    unified event has a raw event. Repeats (at-least-once, after a crash) are counted and
    allowed; losses are not.
@@ -18,6 +20,10 @@ Environment: KORAL_IMAGE (default koral:main), FLAREDB_URL (default http://local
    same unified-events, on every field. Only sessions the live job has closed are compared
    (the reference closes every session at the end of its input). Repeated sessions
    (after a crash) are counted and allowed. At least one closed session is required.
+   Sessions the live job must have closed are also required: once the producer has stopped
+   and the jobs have drained, the job's watermark is the latest event time in unified-events
+   minus the watermark delay in sessions.sql, so every reference session whose end time plus
+   the session gap is at or before that watermark has closed and must be in session-events.
 4. FlareDB, through its SQL endpoint: the events table holds exactly the unified-events
    event_ids (duplicates included: FlareDB keeps duplicate events); the sessions table holds
    exactly the session-events records (as a multiset, on every column it has); the profiles
@@ -30,6 +36,7 @@ import datetime
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -100,6 +107,78 @@ def millis(timestamp):
     return round(moment.timestamp() * 1000)
 
 
+def sessions_sql_timing():
+    """The session gap and the watermark delay, from sessions.sql itself."""
+    sql = (pathlib.Path(__file__).parent / "sessions.sql").read_text()
+    gap = re.search(r"SESSION\(INTERVAL '(\d+) minutes'\)", sql)
+    delay = re.search(r"WATERMARK FOR event_ts AS event_ts - INTERVAL '(\d+) seconds'", sql)
+    assert gap and delay, "sessions.sql has no session gap or watermark delay"
+    return datetime.timedelta(minutes=int(gap[1])), datetime.timedelta(seconds=int(delay[1]))
+
+
+def event_datetime(text):
+    return datetime.datetime.strptime(text, "%Y-%m-%d %H:%M:%S.%f")
+
+
+def unclosed_sessions(reference_sessions, unified_event_times, closed_keys, gap, delay):
+    """Reference sessions that the live sessions job must have closed but did not.
+
+    Rule: after the producer has stopped and the jobs have drained, the live job's watermark
+    is the latest event time in unified-events minus `delay` (the WATERMARK in sessions.sql).
+    A session closes once the watermark reaches its end time plus `gap` (the SESSION gap in
+    sessions.sql), so every reference session with end time + gap <= watermark must be in
+    session-events. `reference_sessions` maps a session key to its record."""
+    watermark = max(event_datetime(t) for t in unified_event_times) - delay
+    return [key for key, r in reference_sessions.items()
+            if event_datetime(r["end_time"]) + gap <= watermark and key not in closed_keys]
+
+
+SEND_ERROR = "Kafka send error"
+REPORT = re.compile(r"users=\d+ .*\bsessions=\d+ events=(\d+) rate=")
+
+
+def acknowledged_lower_bound(log_text):
+    """A lower bound on the events the broker acknowledged, from the event producer's logs.
+
+    How the producer counts (event-producer/src/main.rs, the real-time send loop): each event
+    is sent with `producer.send(..).await`, which returns once the broker acknowledged it or
+    the send failed; `total_events` is incremented either way, and a failure logs
+    "Kafka send error". `total_events` is printed as `events=N` only every 10 seconds, and
+    nothing is printed when the producer is stopped, so the events sent after the last report
+    are not in the logs. `total_events` restarts at 0 when the producer restarts, so each run
+    segment (the counter going down) contributes its last reported value.
+
+    So the exact acknowledged count is not in the logs; this returns
+    sum(last reported events per segment) - (every send error logged), which never exceeds
+    it: errors logged after a report are subtracted although their events are not in that
+    report. Returns (bound, segments, reported, errors)."""
+    segments, last, errors = 0, None, 0
+    reported = 0
+    for line in log_text.splitlines():
+        if SEND_ERROR in line:
+            errors += 1
+        match = REPORT.search(line)
+        if match:
+            events = int(match[1])
+            if last is None or events < last:
+                reported += last or 0
+                segments += 1
+            last = events
+    reported += last or 0
+    return max(reported - errors, 0), segments, reported, errors
+
+
+def producer_logs():
+    """The event producer's logs (stdout and stderr, every run of its container)."""
+    container = subprocess.run(
+        ["docker", "ps", "-aq", "--filter", f"label=com.docker.compose.project={PROJECT}",
+         "--filter", "label=com.docker.compose.service=event-producer"],
+        capture_output=True, text=True, check=True).stdout.split()
+    assert len(container) == 1, f"expected one event-producer container, found {container}"
+    out = subprocess.run(["docker", "logs", container[0]], capture_output=True, text=True, check=True)
+    return out.stdout + out.stderr
+
+
 def main():
     failures = []
 
@@ -107,6 +186,12 @@ def main():
     unified = read("unified-events")
     raw_ids = [e["event_id"] for e in raw]
     unified_ids = [e["event_id"] for e in unified]
+    bound, segments, reported, errors = acknowledged_lower_bound(producer_logs())
+    print(f"producer: {segments} run segment(s), {reported} events reported, {errors} send errors, "
+          f"at least {bound} acknowledged; raw-events holds {len(raw_ids)}")
+    if len(raw_ids) < bound:
+        failures.append(f"raw-events holds {len(raw_ids)} events, fewer than the {bound} the producer "
+                        f"had acknowledged: the broker lost {bound - len(raw_ids)} or more")
     missing = set(raw_ids) - set(unified_ids)
     unexpected = set(unified_ids) - set(raw_ids)
     print(f"raw events: {len(raw_ids)} ({len(set(raw_ids))} distinct)")
@@ -148,6 +233,13 @@ def main():
     unknown = [session_key(r) for r in session_records if session_key(r) not in reference_sessions]
     if unknown:
         failures.append(f"{len(unknown)} live sessions are not in the reference, e.g. {unknown[0]}")
+    gap, delay = sessions_sql_timing()
+    unclosed = unclosed_sessions(reference_sessions, [e["event_time"] for e in unified],
+                                 set(live_sessions), gap, delay)
+    print(f"sessions the live job must have closed but did not: {len(unclosed)}")
+    if unclosed:
+        failures.append(f"{len(unclosed)} sessions that ended more than {gap} before the watermark are "
+                        f"not in session-events, e.g. {unclosed[0]}")
     unequal = [r for r in session_records if session_key(r) in reference_sessions and r != reference_sessions[session_key(r)]]
     if unequal:
         r = unequal[0]
