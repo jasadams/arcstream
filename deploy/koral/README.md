@@ -31,22 +31,53 @@ Then, from `deploy/`:
 docker compose -f docker-compose.yml -f docker-compose.koral.yml up -d --build
 ```
 
-`--build` builds the query API from this checkout: the released image predates the 22-field
-profile. Set `KASCADA_IMAGE` and `KORAL_IMAGE` to use other image names. Each Koral job runs in
-its own container with its checkpoints on its own volume; a job whose input topic does not
-exist yet waits for it.
+`--build` builds the query API and the dashboard from this checkout: the released images
+predate the 22-field profile and the current query API's schema (the released dashboard asks
+for fields it no longer has). The dashboard's Dockerfile builds an x86_64 musl binary, so it
+builds and runs as `linux/amd64` (emulated on Apple silicon, so the first build is slow). Set
+`KASCADA_IMAGE` and `KORAL_IMAGE` to use other image names. Each Koral job runs in its own
+container with its checkpoints on its own volume; a job whose input topic does not exist yet
+waits for it.
 
 The FlareDB image keeps its tables in an Iceberg catalog under `/data`: a `flaredb-data` volume
 written by the October image (used by the Flink stack) does not carry over, so start this stack
-with fresh volumes (`down -v`) if it shared them.
+with fresh volumes (`down -v`) if it shared them. A job's checkpoints are tied to its SQL, so
+also use fresh volumes after changing a job's SQL.
 
 ## Crash test
 
 ```bash
-koral/kill-test.sh <compose project>   # SIGKILLs the profile job, identity and unified jobs, then the broker
+koral/kill-test.sh <compose project>   # about 55 minutes
 python3 koral/verify.py <compose project>
 ```
 
-`verify.py` checks that every raw event reached unified-events and that every profile equals a
-fresh, uninterrupted run of `profiles.sql` over the same input. Delivery is at-least-once: after
-a crash some events reach unified-events twice, and profiles count them twice (Koral KOR-54).
+`kill-test.sh` runs against the running stack while the event producer writes. It SIGKILLs and
+restarts the profile job, then the identity and unified jobs, then the sessions and merges jobs
+(with sessions open), then the broker. It then keeps the producer writing for `SETTLE` seconds
+(default 2400) so event time passes the 30-minute session gap and sessions close, runs
+`koral/subscription-check.mjs`, stops the producer and waits `DRAIN` seconds (default 120).
+
+`subscription-check.mjs` (Node 22 or newer) subscribes to the query API's `profileUpdates` over
+`graphql-transport-ws` at `ws://localhost:8080/graphql/ws` and succeeds when a profile update
+arrives; it needs the producer running.
+
+`verify.py` (`KORAL_IMAGE` and `FLAREDB_URL` name the Koral image and FlareDB) checks:
+
+1. Every raw event's `event_id` is in unified-events and every unified event has a raw event.
+2. The last profile per user in profile-updates equals the last profile of a fresh,
+   uninterrupted, bounded run of `profiles.sql` over the same unified-events, on every field
+   except the ones that depend on how far event time has advanced (`events_1d/7d/30d/90d`,
+   `avg_session_duration_sec`, `action`); the users are the same.
+3. Every session in session-events equals the session with the same tenant, session id and
+   start time in a fresh, uninterrupted, bounded run of `sessions.sql`, on every field, and at
+   least one session has closed. The reference closes every session at the end of its input, so
+   only sessions the live job has closed are compared. Repeated sessions are counted.
+4. Through FlareDB's SQL endpoint: its `events` table has exactly the event_ids of
+   unified-events (repeats included), its `sessions` table has exactly the records of
+   session-events, and its `profiles` table has, for every user, the last profile in
+   profile-updates (all 22 fields).
+
+Delivery is at-least-once: after a crash some events reach unified-events twice, and profiles
+count them twice (Koral KOR-54). FlareDB's `events` table keeps those duplicate events too (it
+has no primary key to drop them by), so its counts after a crash include the repeats, as the
+profiles do; sessions may likewise be published more than once.

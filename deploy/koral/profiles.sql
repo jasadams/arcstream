@@ -11,7 +11,7 @@ CREATE TABLE events (
   feature_name TEXT, device_type TEXT, browser TEXT, country TEXT,
   event_time TEXT NOT NULL,
   event_ts TIMESTAMP(3) GENERATED ALWAYS AS (CAST(event_time AS TIMESTAMP)) STORED,
-  event_ms BIGINT GENERATED ALWAYS AS (CAST(date_part('epoch', CAST(event_time AS TIMESTAMP)) * 1000 AS BIGINT)) STORED,
+  event_ms BIGINT GENERATED ALWAYS AS (CAST(CAST(event_time AS TIMESTAMP(3)) AS BIGINT)) STORED,
   WATERMARK FOR event_ts AS event_ts - INTERVAL '5 seconds'
 ) WITH ('connector' = 'kafka', 'topic' = 'unified-events', 'format' = 'json',
         'properties.bootstrap.servers' = 'kascada:9092', 'scan.startup.mode' = 'earliest-offset');
