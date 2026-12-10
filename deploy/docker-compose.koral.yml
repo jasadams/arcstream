@@ -81,7 +81,13 @@ services:
 
   # ── The rest of the stack, pointed at Kascada ─────────────────────────────────────
 
+  # FlareDB from FLA-236 on: a table whose topic does not exist yet at start-up starts
+  # ingesting when it appears (the Koral jobs create their output topics as they start).
+  # Its tables live in an Iceberg file catalog under /data, so a volume written by the
+  # October image does not carry over.
   flaredb:
+    image: ghcr.io/jasadams/flaredb:arcstream-2026-12-10-0131386@sha256:4b28c8a6db7adcc2273146a0200c8c8af8bb34b4aae4891c9d7723cac08a88c4
+    platform: linux/amd64
     command: >
       --data-dir /data
       --http 0.0.0.0:8099
