@@ -6,8 +6,9 @@ or job kill and restart loses no data"). Run from deploy/ with the event produce
 
 Environment: KORAL_IMAGE (default koral:main), FLAREDB_URL (default http://localhost:8099).
 
-0. Raw events the broker acknowledged: raw-events holds at least the producer's acknowledged
-   total, taken from its logs (see acknowledged_lower_bound).
+0. Raw events the broker acknowledged: the distinct event_ids in raw-events number at least the
+   exact acknowledged total the event producer prints in its final line (per run, summed).
+   The producer must have been stopped with SIGTERM; a run without the line is a failure.
 1. Raw events -> unified-events: every raw event_id reaches unified-events, and every
    unified event has a raw event. Repeats (at-least-once, after a crash) are counted and
    allowed; losses are not.
@@ -133,39 +134,37 @@ def unclosed_sessions(reference_sessions, unified_event_times, closed_keys, gap,
             if event_datetime(r["end_time"]) + gap <= watermark and key not in closed_keys]
 
 
-SEND_ERROR = "Kafka send error"
-REPORT = re.compile(r"users=\d+ .*\bsessions=\d+ events=(\d+) rate=")
+RUN_START = "Starting event producer"
+FINAL = re.compile(r"^final: sent=(\d+) acknowledged=(\d+) send_errors=(\d+)$")
 
 
-def acknowledged_lower_bound(log_text):
-    """A lower bound on the events the broker acknowledged, from the event producer's logs.
+def acknowledged_total(log_text):
+    """The exact number of events the broker acknowledged to the event producer, summed over
+    its run segments, from the final line each run prints when it is stopped (SIGTERM or
+    Ctrl-C): `final: sent=N acknowledged=A send_errors=E`. `acknowledged` counts only sends
+    whose delivery report was a success (event-producer/src/main.rs, SendTally).
 
-    How the producer counts (event-producer/src/main.rs, the real-time send loop): each event
-    is sent with `producer.send(..).await`, which returns once the broker acknowledged it or
-    the send failed; `total_events` is incremented either way, and a failure logs
-    "Kafka send error". `total_events` is printed as `events=N` only every 10 seconds, and
-    nothing is printed when the producer is stopped, so the events sent after the last report
-    are not in the logs. `total_events` restarts at 0 when the producer restarts, so each run
-    segment (the counter going down) contributes its last reported value.
-
-    So the exact acknowledged count is not in the logs; this returns
-    sum(last reported events per segment) - (every send error logged), which never exceeds
-    it: errors logged after a report are subtracted although their events are not in that
-    report. Returns (bound, segments, reported, errors)."""
-    segments, last, errors = 0, None, 0
-    reported = 0
+    Returns (acknowledged, runs, errors) where `errors` lists runs that have no final line
+    (killed, or still running); a missing line is a failure, never an estimate."""
+    acknowledged, runs, errors, open_run = 0, 0, [], False
     for line in log_text.splitlines():
-        if SEND_ERROR in line:
-            errors += 1
-        match = REPORT.search(line)
+        line = line.strip()
+        if RUN_START in line:
+            if open_run:
+                errors.append(f"run {runs} did not report its acknowledged count")
+            runs += 1
+            open_run = True
+        match = FINAL.match(line)
         if match:
-            events = int(match[1])
-            if last is None or events < last:
-                reported += last or 0
-                segments += 1
-            last = events
-    reported += last or 0
-    return max(reported - errors, 0), segments, reported, errors
+            if not open_run:
+                errors.append("a final line without a run start")
+            acknowledged += int(match[2])
+            open_run = False
+    if open_run:
+        errors.append(f"run {runs} did not report its acknowledged count")
+    if runs == 0:
+        errors.append("the producer's logs have no run")
+    return acknowledged, runs, errors
 
 
 def producer_logs():
@@ -186,12 +185,13 @@ def main():
     unified = read("unified-events")
     raw_ids = [e["event_id"] for e in raw]
     unified_ids = [e["event_id"] for e in unified]
-    bound, segments, reported, errors = acknowledged_lower_bound(producer_logs())
-    print(f"producer: {segments} run segment(s), {reported} events reported, {errors} send errors, "
-          f"at least {bound} acknowledged; raw-events holds {len(raw_ids)}")
-    if len(raw_ids) < bound:
-        failures.append(f"raw-events holds {len(raw_ids)} events, fewer than the {bound} the producer "
-                        f"had acknowledged: the broker lost {bound - len(raw_ids)} or more")
+    acknowledged, runs, run_errors = acknowledged_total(producer_logs())
+    print(f"producer: {runs} run(s), {acknowledged} events acknowledged by the broker; "
+          f"raw-events holds {len(set(raw_ids))} distinct event_ids")
+    failures.extend(f"the producer did not report its acknowledged count: {e}" for e in run_errors)
+    if not run_errors and len(set(raw_ids)) < acknowledged:
+        failures.append(f"raw-events holds {len(set(raw_ids))} distinct event_ids, fewer than the "
+                        f"{acknowledged} the broker acknowledged: {acknowledged - len(set(raw_ids))} lost")
     missing = set(raw_ids) - set(unified_ids)
     unexpected = set(unified_ids) - set(raw_ids)
     print(f"raw events: {len(raw_ids)} ({len(set(raw_ids))} distinct)")

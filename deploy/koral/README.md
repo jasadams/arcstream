@@ -31,9 +31,9 @@ Then, from `deploy/`:
 docker compose -f docker-compose.yml -f docker-compose.koral.yml up -d --build
 ```
 
-`--build` builds the query API and the dashboard from this checkout: the released images
-predate the 22-field profile and the current query API's schema (the released dashboard asks
-for fields it no longer has). The dashboard's Dockerfile builds an x86_64 musl binary, so it
+`--build` builds the query API, the dashboard and the event producer from this checkout: the released query API
+predates the 22-field profile, the released dashboard asks for fields the current query API no longer has,
+and the released event producer does not print the final line the crash test counts. The dashboard's Dockerfile builds an x86_64 musl binary, so it
 builds and runs as `linux/amd64` (emulated on Apple silicon, so the first build is slow). Set
 `KASCADA_IMAGE` and `KORAL_IMAGE` to use other image names. Each Koral job runs in its own
 container with its checkpoints on its own volume; a job whose input topic does not exist yet
@@ -78,11 +78,12 @@ restarts the profile job, then the identity and unified jobs, then the sessions 
 
 `verify.py` also checks that every reference session whose end time plus the 30-minute gap is
 at or before the sessions job's watermark (latest unified event time minus 5 seconds) is in
-session-events, and that raw-events holds at least the events the producer acknowledged. The
-producer logs its running total only every 10 seconds, so `verify.py` uses a lower bound: the
-last reported `events=N` of each run segment minus every `Kafka send error`; events sent after
-the last report are not counted, so a loss smaller than about ten seconds of events is not
-detected. `subscription-check.mjs` requires both `profileUpdates` and `liveEvents` to deliver.
+session-events, and that raw-events holds every event the broker acknowledged: the event
+producer prints `final: sent=N acknowledged=A send_errors=E` when it is stopped (SIGTERM from
+`docker compose stop`, or Ctrl-C), `acknowledged` counts only sends the broker acknowledged,
+and `verify.py` requires at least the sum of `A` over the producer's runs as distinct event_ids
+in raw-events. A run without its final line fails the check. `subscription-check.mjs`
+requires both `profileUpdates` and `liveEvents` to deliver.
 
 This stack run does not exercise identity merges: the producer rarely makes one in a short run
 (see `identity-merges` staying empty). Koral's `tests/it/identity.rs` checks the identity and

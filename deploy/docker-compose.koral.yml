@@ -102,7 +102,16 @@ services:
       kascada:
         condition: service_healthy
 
+  # Built from this checkout: the released image does not print the final line
+  # (`final: sent=N acknowledged=A send_errors=E`) that koral/verify.py sums to know exactly
+  # how many events the broker acknowledged. The grace period lets it flush before SIGKILL.
   event-producer:
+    image: arcstream/event-producer:checkout
+    build:
+      context: ..
+      dockerfile: docker/event-producer.Dockerfile
+    platform: !reset null
+    stop_grace_period: 30s
     command: ["--broker=kascada:9092", "--topic=raw-events", "--tenants=5", "--target-daily-events=3200000", "--daily-variance=3.0"]
     depends_on: !override
       kascada:
