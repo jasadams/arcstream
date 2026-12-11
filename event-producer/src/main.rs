@@ -672,6 +672,33 @@ fn to_chrono(d: Duration) -> chrono::Duration {
 // Main loop
 // ---------------------------------------------------------------------------
 
+/// What the real-time send loop has sent and what the broker acknowledged. `send(..).await`
+/// resolves with the delivery report: `Ok` only once the broker acknowledged the message, `Err`
+/// when the message was not delivered. Every attempt counts as sent.
+#[derive(Debug, Default, PartialEq)]
+struct SendTally {
+    sent: u64,
+    acknowledged: u64,
+    send_errors: u64,
+}
+
+impl SendTally {
+    fn record<E>(&mut self, outcome: &Result<(), E>) {
+        self.sent += 1;
+        match outcome {
+            Ok(()) => self.acknowledged += 1,
+            Err(_) => self.send_errors += 1,
+        }
+    }
+
+    fn final_line(&self) -> String {
+        format!(
+            "final: sent={} acknowledged={} send_errors={}",
+            self.sent, self.acknowledged, self.send_errors
+        )
+    }
+}
+
 #[tokio::main]
 async fn main() {
     let args = Args::parse();
@@ -788,8 +815,28 @@ async fn main() {
         );
     }
 
+    // SIGTERM (docker compose stop) and Ctrl-C stop the loop at its next pass; the sends of the
+    // current pass finish first (each is awaited), then the final line is printed.
+    let shutdown = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    {
+        let shutdown = shutdown.clone();
+        let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("cannot listen for SIGTERM");
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = terminate.recv() => {}
+                _ = tokio::signal::ctrl_c() => {}
+            }
+            shutdown.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+    }
+    let mut tally = SendTally::default();
+
     let mut tick_count = 0u64;
     loop {
+        if shutdown.load(std::sync::atomic::Ordering::SeqCst) {
+            break;
+        }
         tick_count += 1;
         // --- Clock management ---
         if !args.backfill {
@@ -1097,9 +1144,14 @@ async fn main() {
                     .key(tenant_id.as_str())
                     .payload(json.as_str())
                     .timestamp(msg_timestamp);
-                if let Err((err, _)) = producer.send(record, Duration::from_secs(1)).await {
+                let outcome = producer
+                    .send(record, Duration::from_secs(1))
+                    .await
+                    .map(|_| ());
+                if let Err((err, _)) = &outcome {
                     eprintln!("Kafka send error: {err}");
                 }
+                tally.record(&outcome);
                 total_events += 1;
                 events_since_last_report += 1;
             }
@@ -1336,6 +1388,14 @@ async fn main() {
         }
     }
 
+    // === Post-loop: real-time shutdown ===
+    if !args.backfill {
+        if let Err(e) = producer.flush(Duration::from_secs(8)) {
+            eprintln!("Flush error: {e}");
+        }
+        eprintln!("{}", tally.final_line());
+    }
+
     // === Post-loop: flush and summary (backfill only) ===
     if args.backfill {
         eprintln!("Backfill generation complete. Flushing Kafka producer...");
@@ -1351,5 +1411,25 @@ async fn main() {
             elapsed.as_secs_f64(),
             total_events as f64 / elapsed.as_secs_f64().max(0.001),
         );
+    }
+}
+
+#[cfg(test)]
+mod tally_tests {
+    use super::SendTally;
+
+    #[test]
+    fn counts_only_acknowledged_sends_as_acknowledged() {
+        let mut tally = SendTally::default();
+        tally.record::<&str>(&Ok(()));
+        tally.record(&Err("queue full"));
+        tally.record::<&str>(&Ok(()));
+        assert_eq!(tally, SendTally { sent: 3, acknowledged: 2, send_errors: 1 });
+        assert_eq!(tally.final_line(), "final: sent=3 acknowledged=2 send_errors=1");
+    }
+
+    #[test]
+    fn an_idle_producer_reports_zeros() {
+        assert_eq!(SendTally::default().final_line(), "final: sent=0 acknowledged=0 send_errors=0");
     }
 }

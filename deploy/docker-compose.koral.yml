@@ -1,0 +1,153 @@
+# Arcstream without Java: Kascada in place of Redpanda and Koral jobs in place of Flink.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.koral.yml up -d --build
+#
+# Images: KASCADA_IMAGE and KORAL_IMAGE (default kascada:main and koral:main, built from
+# the Kascada and Koral repositories with `docker build -t kascada:main .` and
+# `docker build -t koral:main .`). Each Koral job runs in its own container, with its SQL
+# from deploy/koral and its checkpoints on its own volume.
+
+services:
+
+  # Redpanda and Flink are replaced: they start only with `--profile replaced`.
+  redpanda:
+    profiles: ["replaced"]
+  flink-jobmanager:
+    profiles: ["replaced"]
+  flink-taskmanager:
+    profiles: ["replaced"]
+  init-flink-jobs:
+    profiles: ["replaced"]
+
+  kascada:
+    image: ${KASCADA_IMAGE:-kascada:main}
+    command: ["serve", "--data-dir=/data", "--listener=0.0.0.0:9092=kascada:9092"]
+    volumes:
+      - kascada-data:/data
+    restart: unless-stopped
+
+  # ── Koral jobs: raw-events → identity-capture → unified-events and identity-merges;
+  #    unified-events → session-events and profile-updates ──────────────────────────
+
+  koral-identity:
+    image: ${KORAL_IMAGE:-koral:main}
+    volumes:
+      - ./koral/identity.sql:/job/job.sql:ro
+      - koral-identity-state:/state
+    depends_on:
+      kascada:
+        condition: service_healthy
+    restart: unless-stopped
+
+  koral-unified:
+    image: ${KORAL_IMAGE:-koral:main}
+    volumes:
+      - ./koral/unified.sql:/job/job.sql:ro
+      - koral-unified-state:/state
+    depends_on:
+      kascada:
+        condition: service_healthy
+    restart: unless-stopped
+
+  koral-merges:
+    image: ${KORAL_IMAGE:-koral:main}
+    volumes:
+      - ./koral/merges.sql:/job/job.sql:ro
+      - koral-merges-state:/state
+    depends_on:
+      kascada:
+        condition: service_healthy
+    restart: unless-stopped
+
+  koral-sessions:
+    image: ${KORAL_IMAGE:-koral:main}
+    volumes:
+      - ./koral/sessions.sql:/job/job.sql:ro
+      - koral-sessions-state:/state
+    depends_on:
+      kascada:
+        condition: service_healthy
+    restart: unless-stopped
+
+  koral-profiles:
+    image: ${KORAL_IMAGE:-koral:main}
+    volumes:
+      - ./koral/profiles.sql:/job/job.sql:ro
+      - koral-profiles-state:/state
+    depends_on:
+      kascada:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ── The rest of the stack, pointed at Kascada ─────────────────────────────────────
+
+  # FlareDB from FLA-236 on: a table whose topic does not exist yet at start-up starts
+  # ingesting when it appears (the Koral jobs create their output topics as they start).
+  # Its tables live in an Iceberg file catalog under /data, so a volume written by the
+  # October image does not carry over.
+  flaredb:
+    image: ghcr.io/jasadams/flaredb:arcstream-2026-12-10-0131386@sha256:4b28c8a6db7adcc2273146a0200c8c8af8bb34b4aae4891c9d7723cac08a88c4
+    platform: linux/amd64
+    command: >
+      --data-dir /data
+      --http 0.0.0.0:8099
+      --load-tables /config
+      --brokers kascada:9092
+    # FlareDB's profiles table reads profile-updates (the 22 published fields, as the
+    # query API does) rather than Flink's storage topic.
+    volumes: !override
+      - ./koral/flaredb-tables:/config:ro
+      - flaredb-data:/data
+    depends_on: !override
+      kascada:
+        condition: service_healthy
+
+  # Built from this checkout: the released image does not print the final line
+  # (`final: sent=N acknowledged=A send_errors=E`) that koral/verify.py sums to know exactly
+  # how many events the broker acknowledged. The grace period lets it flush before SIGKILL.
+  event-producer:
+    image: arcstream/event-producer:checkout
+    build:
+      context: ..
+      dockerfile: docker/event-producer.Dockerfile
+    platform: !reset null
+    stop_grace_period: 30s
+    command: ["--broker=kascada:9092", "--topic=raw-events", "--tenants=5", "--target-daily-events=3200000", "--daily-variance=3.0"]
+    depends_on: !override
+      kascada:
+        condition: service_healthy
+
+  # The query API is built from this checkout: the released image (the latest tag)
+  # predates the 22-field profile the profile job publishes, and its profile consumer
+  # stops at the first profile it does not accept.
+  query-api:
+    image: arcstream/query-api:checkout
+    build:
+      context: ..
+      dockerfile: docker/query-api.Dockerfile
+    platform: !reset null
+    environment:
+      KAFKA_BROKERS: kascada:9092
+    depends_on: !override
+      flaredb-health:
+        condition: service_healthy
+      kascada:
+        condition: service_healthy
+
+  # The dashboard is built from this checkout too: the released image queries fields
+  # (totalSessions, activeSessions) that the current query API no longer has. Its Dockerfile
+  # builds an x86_64 musl binary, so it builds and runs as linux/amd64.
+  dashboard:
+    image: arcstream/dashboard:checkout
+    build:
+      context: ..
+      dockerfile: docker/dashboard.Dockerfile
+    platform: linux/amd64
+
+volumes:
+  kascada-data:
+  koral-identity-state:
+  koral-unified-state:
+  koral-merges-state:
+  koral-sessions-state:
+  koral-profiles-state:

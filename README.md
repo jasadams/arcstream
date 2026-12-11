@@ -10,6 +10,12 @@ A complete native profile/session deployment is still being implemented and
 validated. See [current status and explicit gaps](docs/arc-18-native-status.md).
 Configured Streamr semantics govern behavior, including watermark late rejection.
 
+## Kascada and Koral stack
+
+The pipeline without Java: Kascada in place of Redpanda and Koral SQL jobs in place of Flink
+(identity, unified events, merges, sessions and profiles), with FlareDB and the query API.
+See [deploy/koral](deploy/koral/README.md) to run it and its crash test.
+
 ## Existing Flink stack quick start
 
 Run the entire stack locally with one command (requires [Docker](https://docs.docker.com/get-docker/) and ~12GB RAM):
