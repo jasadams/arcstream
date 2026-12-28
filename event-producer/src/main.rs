@@ -4,9 +4,10 @@ use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use rand_distr::{Distribution, LogNormal};
 use rdkafka::config::ClientConfig;
-use rdkafka::producer::{FutureProducer, FutureRecord, Producer};
+use rdkafka::producer::{DeliveryFuture, FutureProducer, FutureRecord, Producer};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -699,6 +700,23 @@ impl SendTally {
     }
 }
 
+/// Backfilled events sent but not yet acknowledged by the broker, at most.
+const MAX_UNACKNOWLEDGED: usize = 500_000;
+
+/// Wait for the broker's answer to one backfilled event and count it.
+async fn record_delivery(tally: &mut SendTally, delivery: Option<DeliveryFuture>) {
+    let Some(delivery) = delivery else { return };
+    let outcome = match delivery.await {
+        Ok(Ok(_)) => Ok(()),
+        Ok(Err((error, _))) => Err(error.to_string()),
+        Err(_) => Err("the producer closed before the event was acknowledged".to_string()),
+    };
+    if let Err(error) = &outcome {
+        eprintln!("Kafka delivery error: {error}");
+    }
+    tally.record(&outcome);
+}
+
 #[tokio::main]
 async fn main() {
     let args = Args::parse();
@@ -723,16 +741,19 @@ async fn main() {
 
     // --- Kafka producer (with throughput tuning for backfill) ---
     let mut producer_config = ClientConfig::new();
-    producer_config
-        .set("bootstrap.servers", &args.broker)
-        .set("message.timeout.ms", "5000");
+    producer_config.set("bootstrap.servers", &args.broker);
 
     if args.backfill {
+        // Events wait in a long queue here, so they keep librdkafka's default
+        // delivery timeout; idempotence keeps retried batches in order.
         producer_config
+            .set("enable.idempotence", "true")
             .set("batch.size", "1000000")
             .set("linger.ms", "100")
             .set("queue.buffering.max.messages", "1000000")
             .set("compression.type", "lz4");
+    } else {
+        producer_config.set("message.timeout.ms", "5000");
     }
 
     let producer: FutureProducer = producer_config
@@ -831,6 +852,7 @@ async fn main() {
         });
     }
     let mut tally = SendTally::default();
+    let mut deliveries: VecDeque<DeliveryFuture> = VecDeque::new();
 
     let mut tick_count = 0u64;
     loop {
@@ -1125,18 +1147,27 @@ async fn main() {
                         .payload(json.as_str())
                         .timestamp(msg_timestamp);
                     match producer.send_result(record) {
-                        Ok(_) => break,
+                        Ok(delivery) => {
+                            deliveries.push_back(delivery);
+                            break;
+                        }
                         Err((rdkafka::error::KafkaError::MessageProduction(rdkafka::types::RDKafkaErrorCode::QueueFull), _)) => {
-                            producer.flush(Duration::from_secs(5)).expect("flush failed");
+                            tokio::time::sleep(Duration::from_millis(10)).await;
                         }
                         Err((err, _)) => {
                             eprintln!("Kafka send error: {err}");
+                            tally.record(&Err(err));
                             break;
                         }
                     }
                 }
                 total_events += 1;
                 events_since_last_report += 1;
+            }
+            // Delivery reports arrive about in order, so waiting for the oldest
+            // bounds how many events are unacknowledged.
+            while deliveries.len() > MAX_UNACKNOWLEDGED {
+                record_delivery(&mut tally, deliveries.pop_front()).await;
             }
         } else {
             for (tenant_id, json) in &events_to_send {
@@ -1399,9 +1430,10 @@ async fn main() {
     // === Post-loop: flush and summary (backfill only) ===
     if args.backfill {
         eprintln!("Backfill generation complete. Flushing Kafka producer...");
-        if let Err(e) = producer.flush(Duration::from_secs(120)) {
-            eprintln!("Flush error: {e}");
+        while !deliveries.is_empty() {
+            record_delivery(&mut tally, deliveries.pop_front()).await;
         }
+        eprintln!("{}", tally.final_line());
         let elapsed = backfill_real_start.elapsed();
         let total_days = (backfill_end_dt - backfill_start_dt).num_days();
         eprintln!(
@@ -1411,6 +1443,9 @@ async fn main() {
             elapsed.as_secs_f64(),
             total_events as f64 / elapsed.as_secs_f64().max(0.001),
         );
+        if tally.send_errors > 0 {
+            std::process::exit(1);
+        }
     }
 }
 
