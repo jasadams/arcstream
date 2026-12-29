@@ -97,9 +97,8 @@ check_engine_images() {
 }
 
 start_services() {
-    cd "${INSTALL_DIR}"
     info "Pulling images and starting Kascada, Koral, FlareDB, the query API, dashboard, event producer and gateway..."
-    docker compose --env-file .env "${COMPOSE_FILES[@]}" up -d
+    (cd "${INSTALL_DIR}" && docker compose --env-file .env "${COMPOSE_FILES[@]}" up -d --remove-orphans)
 }
 
 services_running() {

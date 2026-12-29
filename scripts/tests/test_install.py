@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""Stubbed end-to-end checks for deploy/install.sh (no Docker daemon/network)."""
+import os
+import pathlib
+import stat
+import subprocess
+import tempfile
+import unittest
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
+INSTALL = REPO_ROOT / 'deploy' / 'install.sh'
+
+
+def write_exec(path, text):
+    path.write_text(text)
+    path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+class InstallScriptTest(unittest.TestCase):
+    def run_install(self, missing_service=''):
+        with tempfile.TemporaryDirectory(prefix='arcstream-install-test-') as td:
+            root = pathlib.Path(td)
+            bin_dir = root / 'bin'
+            bin_dir.mkdir()
+            docker_log = root / 'docker.log'
+            write_exec(bin_dir / 'docker', '''#!/usr/bin/env bash
+set -euo pipefail
+printf '%s|%s\\n' "$PWD" "$*" >> "$DOCKER_LOG"
+if [[ "${1:-}" == "compose" && "${2:-}" == "version" ]]; then
+  echo "Docker Compose version v2.29.0"
+  exit 0
+fi
+if [[ "${1:-}" == "info" ]]; then
+  exit 0
+fi
+if [[ "$*" == *"ps --status running --services"* ]]; then
+  for svc in kascada flaredb event-producer query-api dashboard gateway \\
+             koral-identity koral-unified koral-merges koral-sessions koral-profiles; do
+    if [[ -n "${MISSING_SERVICE:-}" && "$svc" == "$MISSING_SERVICE" ]]; then
+      continue
+    fi
+    echo "$svc"
+  done
+  exit 0
+fi
+exit 0
+''')
+            write_exec(bin_dir / 'curl', '''#!/usr/bin/env bash
+set -euo pipefail
+out=""
+url=""
+args=("$@")
+i=0
+while [[ $i -lt ${#args[@]} ]]; do
+  a="${args[$i]}"
+  case "$a" in
+    -o|--output)
+      i=$((i + 1))
+      out="${args[$i]:-}"
+      ;;
+    http://*|https://*)
+      url="$a"
+      ;;
+  esac
+  i=$((i + 1))
+done
+if [[ -n "$out" ]]; then
+  mkdir -p "$(dirname "$out")"
+  if [[ "$url" == */deploy/.env ]]; then
+    cat > "$out" <<'ENV'
+ARCSTREAM_VERSION=1.0.0
+KASCADA_IMAGE=ghcr.io/jasadams/kascada:0.1.1@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+KORAL_IMAGE=ghcr.io/jasadams/koral:0.2.0@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+FLAREDB_IMAGE=ghcr.io/jasadams/flaredb:fla-282@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+ENV
+  else
+    printf 'stub downloaded file\\n' > "$out"
+  fi
+  exit 0
+fi
+case "$url" in
+  *localhost:3000/health) exit 0 ;;
+  *localhost:3000/)
+    printf '<html>stub</html>\\n'
+    exit 0
+    ;;
+  *localhost:3000/graphql)
+    if printf '%s' "$*" | grep -q dashboardStats; then
+      printf '{"data":{"dashboardStats":{"totalUsers":7,"totalEvents":42}}}'
+    else
+      printf '{"data":{"__typename":"Query"}}'
+    fi
+    exit 0
+    ;;
+esac
+exit 0
+''')
+            write_exec(bin_dir / 'sleep', '#!/usr/bin/env bash\nexit 0\n')
+            write_exec(bin_dir / 'sysctl', '#!/usr/bin/env bash\necho 34359738368\n')
+            env = os.environ.copy()
+            env['PATH'] = f'{bin_dir}:{env.get("PATH", "")}'
+            env['DOCKER_LOG'] = str(docker_log)
+            env['MISSING_SERVICE'] = missing_service
+            result = subprocess.run(
+                ['bash', str(INSTALL)], cwd=root, env=env,
+                text=True, capture_output=True, timeout=120)
+            return result, docker_log.read_text() if docker_log.exists() else ''
+
+    def test_healthy_install_exits_zero_and_uses_remove_orphans(self):
+        result, log = self.run_install()
+        self.assertEqual(result.returncode, 0,
+                         f'stdout:\n{result.stdout}\nstderr:\n{result.stderr}')
+        self.assertIn('Arcstream is running!', result.stdout)
+        up_lines = [line for line in log.splitlines() if ' up -d ' in line]
+        self.assertEqual(len(up_lines), 1, log)
+        self.assertIn('--remove-orphans', up_lines[0])
+        self.assertNotIn('/arcstream/arcstream', log)
+        self.assertIn('ps --status running --services', log)
+
+    def test_one_missing_service_exits_nonzero(self):
+        result, _log = self.run_install(missing_service='gateway')
+        self.assertNotEqual(result.returncode, 0,
+                            f'stdout:\n{result.stdout}\nstderr:\n{result.stderr}')
+        self.assertIn('Timed out waiting', result.stdout + result.stderr)
+
+
+if __name__ == '__main__':
+    unittest.main()

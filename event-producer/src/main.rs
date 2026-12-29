@@ -717,6 +717,40 @@ async fn record_delivery(tally: &mut SendTally, delivery: Option<DeliveryFuture>
     tally.record(&outcome);
 }
 
+/// Whether the simulated backfill clock reached the target end date/time.
+fn backfill_reached_end(sim_now: DateTime<Utc>, backfill_end_dt: DateTime<Utc>) -> bool {
+    sim_now >= backfill_end_dt
+}
+
+/// One-line completion summary. Always states the simulated date actually
+/// reached and the target end date, including when stopped early.
+fn backfill_done_line(
+    total_events: u64,
+    total_days: i64,
+    reached: DateTime<Utc>,
+    target_end: DateTime<Utc>,
+    elapsed_seconds: f64,
+) -> String {
+    format!(
+        "Done: {} events over {} simulated days; reached={} target_end={} in {:.1}s ({:.0} events/s real throughput)",
+        total_events,
+        total_days,
+        reached.format("%Y-%m-%d"),
+        target_end.format("%Y-%m-%d"),
+        elapsed_seconds,
+        total_events as f64 / elapsed_seconds.max(0.001),
+    )
+}
+
+/// Backfill exits non-zero on send errors or when stopped before the end date.
+fn backfill_exit_code(send_errors: u64, reached_end: bool) -> i32 {
+    if send_errors > 0 || !reached_end {
+        1
+    } else {
+        0
+    }
+}
+
 #[tokio::main]
 async fn main() {
     let args = Args::parse();
@@ -1429,7 +1463,16 @@ async fn main() {
 
     // === Post-loop: flush and summary (backfill only) ===
     if args.backfill {
-        eprintln!("Backfill generation complete. Flushing Kafka producer...");
+        let reached_end = backfill_reached_end(sim_now, backfill_end_dt);
+        if reached_end {
+            eprintln!("Backfill generation complete. Flushing Kafka producer...");
+        } else {
+            eprintln!(
+                "Backfill stopped early at {} before target end {}. Flushing Kafka producer...",
+                sim_now.format("%Y-%m-%dT%H:%M:%SZ"),
+                backfill_end_dt.format("%Y-%m-%dT%H:%M:%SZ"),
+            );
+        }
         while !deliveries.is_empty() {
             record_delivery(&mut tally, deliveries.pop_front()).await;
         }
@@ -1437,14 +1480,18 @@ async fn main() {
         let elapsed = backfill_real_start.elapsed();
         let total_days = (backfill_end_dt - backfill_start_dt).num_days();
         eprintln!(
-            "Done: {} events over {} simulated days in {:.1}s ({:.0} events/s real throughput)",
-            total_events,
-            total_days,
-            elapsed.as_secs_f64(),
-            total_events as f64 / elapsed.as_secs_f64().max(0.001),
+            "{}",
+            backfill_done_line(
+                total_events,
+                total_days,
+                sim_now,
+                backfill_end_dt,
+                elapsed.as_secs_f64(),
+            )
         );
-        if tally.send_errors > 0 {
-            std::process::exit(1);
+        let code = backfill_exit_code(tally.send_errors, reached_end);
+        if code != 0 {
+            std::process::exit(code);
         }
     }
 }
@@ -1466,5 +1513,34 @@ mod tally_tests {
     #[test]
     fn an_idle_producer_reports_zeros() {
         assert_eq!(SendTally::default().final_line(), "final: sent=0 acknowledged=0 send_errors=0");
+    }
+
+    #[test]
+    fn early_backfill_stop_fails_and_done_reports_actual_reached_date() {
+        use super::{
+            backfill_done_line, backfill_exit_code, backfill_reached_end, parse_date,
+        };
+        let start = parse_date("2026-09-29");
+        let target_end = parse_date("2026-12-28");
+        let stopped_at = start + chrono::Duration::days(20) + chrono::Duration::hours(6);
+        assert!(!backfill_reached_end(stopped_at, target_end));
+        assert_eq!(backfill_exit_code(0, false), 1);
+        let done = backfill_done_line(1_000, 90, stopped_at, target_end, 12.3);
+        assert!(done.contains("reached=2026-10-19"), "{done}");
+        assert!(done.contains("target_end=2026-12-28"), "{done}");
+    }
+
+    #[test]
+    fn full_range_backfill_succeeds_and_done_reports_end_date() {
+        use super::{
+            backfill_done_line, backfill_exit_code, backfill_reached_end, parse_date,
+        };
+        let target_end = parse_date("2026-12-28");
+        assert!(backfill_reached_end(target_end, target_end));
+        assert_eq!(backfill_exit_code(0, true), 0);
+        assert_eq!(backfill_exit_code(1, true), 1);
+        let done = backfill_done_line(123_362_121, 90, target_end, target_end, 1518.5);
+        assert!(done.contains("reached=2026-12-28"), "{done}");
+        assert!(done.contains("target_end=2026-12-28"), "{done}");
     }
 }
