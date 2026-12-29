@@ -11,6 +11,8 @@ on:
       - 'deploy/gateway.conf'
       - 'deploy/install.sh'
       - 'deploy/koral/**'
+      - 'event-producer/**'
+      - 'scripts/tests/**'
       - 'test/streamr-reference/**'
       - 'query-api/**'
       - 'dashboard/**'
@@ -59,6 +61,22 @@ jobs:
         run: python3 -m unittest discover -s deploy/native-test -p test_foundation.py -v
       - name: Validate scratch-aware service readiness configuration
         run: docker compose --env-file deploy/.env -f deploy/docker-compose.yml -f deploy/docker-compose.koral.yml config --quiet
+      - name: Test one-line install script with stubs
+        run: python3 -m unittest scripts.tests.test_install -v
+
+  event-producer:
+    name: Event producer checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Kafka native build headers
+        run: sudo apt-get update && sudo apt-get install -y cmake build-essential pkg-config libssl-dev libzstd-dev libsasl2-dev libcurl4-openssl-dev
+      - name: Test event producer
+        run: scripts/dev-build cargo test --locked --manifest-path event-producer/Cargo.toml
 
   query-api:
     name: Query API consumer checks

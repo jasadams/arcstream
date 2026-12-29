@@ -775,7 +775,11 @@ async fn main() {
 
     // --- Kafka producer (with throughput tuning for backfill) ---
     let mut producer_config = ClientConfig::new();
-    producer_config.set("bootstrap.servers", &args.broker);
+    producer_config
+        .set("bootstrap.servers", &args.broker)
+        // Both the history backfill and the live producer write raw-events with
+        // explicit lz4 (the disk/zstd planning assumes raw-events is lz4).
+        .set("compression.type", "lz4");
 
     if args.backfill {
         // Events wait in a long queue here, so they keep librdkafka's default
@@ -784,8 +788,7 @@ async fn main() {
             .set("enable.idempotence", "true")
             .set("batch.size", "1000000")
             .set("linger.ms", "100")
-            .set("queue.buffering.max.messages", "1000000")
-            .set("compression.type", "lz4");
+            .set("queue.buffering.max.messages", "1000000");
     } else {
         producer_config.set("message.timeout.ms", "5000");
     }
