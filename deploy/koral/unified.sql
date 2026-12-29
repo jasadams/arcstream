@@ -18,7 +18,7 @@ CREATE TABLE unified_events (
   element_id STRING, feature_name STRING, device_type STRING, browser STRING,
   os STRING, country STRING, properties STRING
 ) WITH ('connector' = 'kafka', 'topic' = 'unified-events', 'format' = 'json',
-        'properties.bootstrap.servers' = 'kascada:9092');
+        'properties.bootstrap.servers' = 'kascada:9092', 'properties.compression.type' = 'zstd');
 
 INSERT INTO unified_events
 SELECT event_id, event_type, tenant_id, event_time, canonical_id,

@@ -14,7 +14,7 @@ CREATE TABLE identity_merges (
   old_canonical_id STRING NOT NULL, canonical_id STRING NOT NULL,
   tenant_id STRING NOT NULL, merged_at STRING NOT NULL
 ) WITH ('connector' = 'kafka', 'topic' = 'identity-merges', 'format' = 'json',
-        'properties.bootstrap.servers' = 'kascada:9092');
+        'properties.bootstrap.servers' = 'kascada:9092', 'properties.compression.type' = 'zstd');
 
 INSERT INTO identity_merges
 SELECT merge_old AS old_canonical_id, canonical_id, tenant_id,

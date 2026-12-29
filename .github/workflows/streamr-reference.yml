@@ -5,7 +5,12 @@ on:
     paths:
       - 'deploy/streamr-native/**'
       - 'deploy/native-test/**'
+      - 'deploy/.env'
       - 'deploy/docker-compose.yml'
+      - 'deploy/docker-compose.koral.yml'
+      - 'deploy/gateway.conf'
+      - 'deploy/install.sh'
+      - 'deploy/koral/**'
       - 'test/streamr-reference/**'
       - 'query-api/**'
       - 'dashboard/**'
@@ -53,7 +58,7 @@ jobs:
       - name: Check native deployment preparation and rendered ports
         run: python3 -m unittest discover -s deploy/native-test -p test_foundation.py -v
       - name: Validate scratch-aware service readiness configuration
-        run: docker compose -f deploy/docker-compose.yml config --quiet
+        run: docker compose --env-file deploy/.env -f deploy/docker-compose.yml -f deploy/docker-compose.koral.yml config --quiet
 
   query-api:
     name: Query API consumer checks

@@ -18,7 +18,7 @@ CREATE TABLE identity_capture (
   element_id STRING, feature_name STRING, device_type STRING, browser STRING,
   os STRING, country STRING, properties STRING, merge_old STRING, user_binding STRING
 ) WITH ('connector' = 'kafka', 'topic' = 'identity-capture', 'format' = 'json',
-        'properties.bootstrap.servers' = 'kascada:9092');
+        'properties.bootstrap.servers' = 'kascada:9092', 'properties.compression.type' = 'zstd');
 
 CREATE STATE TABLE anonymous_bindings (
   tenant_id TEXT, anonymous_id TEXT, canonical_id TEXT NOT NULL,

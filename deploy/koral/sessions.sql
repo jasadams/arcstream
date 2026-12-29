@@ -31,7 +31,7 @@ CREATE TABLE result (
   duration_sec BIGINT, event_count BIGINT, pages ARRAY<TEXT>, event_types MAP(VARCHAR, BIGINT),
   device_type TEXT, browser TEXT, country TEXT
 ) WITH ('connector' = 'kafka', 'topic' = 'session-events', 'format' = 'json',
-        'properties.bootstrap.servers' = 'kascada:9092');
+        'properties.bootstrap.servers' = 'kascada:9092', 'properties.compression.type' = 'zstd');
 
 -- Count each event type in the session, to build the event_types map.
 CREATE VIEW expanded AS

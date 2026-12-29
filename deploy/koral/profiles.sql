@@ -125,7 +125,7 @@ CREATE TABLE profile_updates (
   events_30d BIGINT, events_90d BIGINT, top_pages ARRAY<TEXT>, top_features ARRAY<TEXT>,
   avg_session_duration_sec DOUBLE, action TEXT
 ) WITH ('connector' = 'kafka', 'topic' = 'profile-updates', 'format' = 'json',
-        'properties.bootstrap.servers' = 'kascada:9092');
+        'properties.bootstrap.servers' = 'kascada:9092', 'properties.compression.type' = 'zstd');
 
 INSERT INTO profile_updates
 SELECT a.source.tenant_id, a.source.canonical_id, a.source.first_seen, a.source.last_seen,
