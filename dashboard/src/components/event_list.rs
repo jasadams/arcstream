@@ -55,13 +55,16 @@ pub fn EventListPage() -> impl IntoView {
     // explanation of the late-resolving-Suspense leak).
     let loaded = RwSignal::new(false);
     let error: RwSignal<Option<String>> = RwSignal::new(None);
-    let owner = Owner::current().expect("component must have owner");
+    // Weak, because the effects belong to this owner: holding it would keep it, and with
+    // it the live subscription, alive after the page has gone.
+    let owner = Owner::current().expect("component must have owner").downgrade();
 
     {
         let owner = owner.clone();
         Effect::new(move || {
             match events.get() {
                 Some(Ok(result)) => {
+                    let Some(owner) = owner.upgrade() else { return };
                     dev.query_stats.update(|s| s.extend(result.stats));
                     let new_rows: Vec<EventEntry> = owner.with(|| {
                         result.data
@@ -117,6 +120,7 @@ pub fn EventListPage() -> impl IntoView {
                 country: event.country,
             };
 
+            let Some(owner) = owner.upgrade() else { return };
             owner.with(|| {
                 rows.update(|r| {
                     r.insert(0, (eid, RwSignal::new(row), RwSignal::new(true)));
