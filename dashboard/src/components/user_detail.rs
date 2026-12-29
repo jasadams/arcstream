@@ -24,9 +24,14 @@ fn merge_timeline(
     entries.retain(|(_, event, _)| {
         event.tenant_id == tenant && event.canonical_id == canonical
     });
+    let fetched = fetched
+        .into_iter()
+        .filter(|event| event.tenant_id == tenant && event.canonical_id == canonical)
+        .collect();
     merge_history(entries, fetched);
 }
 
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
 fn same_profile(tenant: &str, canonical: &str, incoming_tenant: &str, incoming_canonical: &str) -> bool {
     tenant == incoming_tenant && canonical == incoming_canonical
 }
@@ -79,13 +84,15 @@ pub fn UserDetailPage() -> impl IntoView {
         });
 
         Effect::new(move || {
-            if let Some(Ok(fetched)) = events.get() {
-                let tenant = tenant_id();
-                let canonical = canonical_id();
-                set_live_events.update(|entries| {
-                    merge_timeline(entries, &tenant, &canonical, fetched);
-                });
-            }
+            let tenant = tenant_id();
+            let canonical = canonical_id();
+            let fetched = events.get();
+            set_live_events.update(|entries| match fetched {
+                Some(Ok(fetched)) => merge_timeline(entries, &tenant, &canonical, fetched),
+                _ => entries.retain(|(_, event, _)| {
+                    event.tenant_id == tenant && event.canonical_id == canonical
+                }),
+            });
         });
 
         let profile_signal = expect_context::<ProfileStream>().0;
@@ -473,6 +480,8 @@ mod completed_duration_tests {
                 event("both", "person", "t", 20),
                 event("older", "person", "t", 10),
                 event("older", "person", "t", 10),
+                event("stale", "someone-else", "t", 40),
+                event("stale-tenant", "person", "other-tenant", 41),
             ],
         );
         let ids: Vec<&str> = entries.iter().map(|(id, _, _)| id.as_str()).collect();
