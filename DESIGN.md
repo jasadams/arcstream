@@ -89,7 +89,7 @@ Architecture first because that's why people visit. Renamed from Users/Stats to 
 | `/profiles/:tenant/:id` | Profile Detail | Individual user timeline |
 
 ### Architecture Page (landing at `/`)
-1. **Live pulse bar** — 3 metrics (events/sec, total profiles, active sessions) in a horizontal row, each with a pulsing green dot proving the pipeline is alive
+1. **Live pulse bar** — 3 metrics (events/sec, total profiles, total events) in a horizontal row, each with a pulsing green dot proving the pipeline is alive
 2. **Hero block** — "REFERENCE ARCHITECTURE" badge, title, description, "Click any component to explore" hint
 3. **Overview diagram** — interactive left-to-right SVG with particle animations (see Diagrams)
 4. **Install CTA** — "Run it yourself" label, curl command in monospace, copy button. Full-width card.
@@ -141,7 +141,7 @@ Both share one look: a full-width card with a dotted background, near-black boxe
 - **Header row:** "Live Analytics" title with pulsing green live dot on the left, time range selector (24h, 7d, 30d, 90d) on the right — same line
 - **Live callout:** Single-line accent-bordered status bar below the header. Left border 3px in `var(--accent)` (#D4944C), pulsing green dot, 13px DM Sans text, `var(--surface)` background. Content: "Every chart is answered live by FlareDB, from events that came through Kascada and Koral seconds ago." Reads as a status indicator, not documentation.
 - **Metric cards row:** 5 cards in a horizontal row between the callout and charts. All values respond to the selected time range and animate with the odometer rolling-digit effect on change.
-  - **Users** — unique active users in period (DISTINCTCOUNTHLL on canonical_id)
+  - **Users** — unique active users in period (approximate distinct count of canonical_id)
   - **Sessions** — total sessions in period (COUNT from sessions table)
   - **Events** — total events processed in period (COUNT from events table)
   - **Avg Duration** — mean session length in seconds, formatted as "Xm Ys" (AVG of duration_sec)
