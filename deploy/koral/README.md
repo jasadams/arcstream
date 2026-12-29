@@ -27,8 +27,9 @@ docker compose --env-file .env -f docker-compose.yml -f docker-compose.koral.yml
 ```
 
 The engine images are pinned by digest in `deploy/.env`; the application images use the
-`ARCSTREAM_VERSION` release tag there. Each Koral job runs in its own container with its
-checkpoints on its own volume; a job whose input topic does not exist yet waits for it.
+`ARCSTREAM_VERSION` image tag (`sha-<full commit SHA>`) there. Each Koral job runs in its
+own container with its checkpoints on its own volume; a job whose input topic does not exist
+yet waits for it.
 The dashboard's Dockerfile builds an x86_64 musl binary, so it builds and runs as
 `linux/amd64` (emulated on Apple silicon, so a local build is slow).
 
