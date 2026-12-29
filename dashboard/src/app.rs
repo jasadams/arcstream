@@ -38,7 +38,13 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
                 <link rel="preconnect" href="https://fonts.bunny.net"/>
                 <link href="https://fonts.bunny.net/css?family=dm-sans:400,500,600|geist-mono:400,500&display=swap" rel="stylesheet"/>
                 <link href="https://api.fontshare.com/v2/css?f[]=satoshi@600,700&display=swap" rel="stylesheet"/>
-                <script defer data-key="eyJzIjoiZjE0ZDNiYmM0MDFmZWZhNSIsInciOiJ3b3Jrc3BhY2UtOTlmMjRkMDUtNjczZDI1YjgiLCJkIjpbImNkcC5hbHl0aWMuY29tLmF1IiwibG9jYWxob3N0Il19.Y1cUg_xGMFvQ2IpMn4iesVBke9ODdaD11geqGMf2UYU" src="https://analytics.kyomi.ai/k.js"></script>
+                // KYOMI_ANALYTICS_KEY, read by the server, is the Kyomi Analytics site to
+                // report visits to. Unset or empty, the page loads no tracker.
+                {
+                    std::env::var("KYOMI_ANALYTICS_KEY").ok().filter(|key| !key.is_empty()).map(|key| view! {
+                        <script defer data-key=key src="https://analytics.kyomi.ai/k.js"></script>
+                    })
+                }
                 {
                     std::env::var("DEV_PANEL").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true")).then(|| view! {
                         <meta name="dev-panel" content="1"/>
