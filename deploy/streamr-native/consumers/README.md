@@ -16,21 +16,22 @@ does not change the dashboard's default backend.
 
 ## Kafka subscription configuration
 
-The query API accepts independently configurable application topics:
+The query API accepts independently configurable application topics and groups:
 
 | Variable | Default |
 | --- | --- |
 | `KAFKA_EVENTS_TOPIC` | `unified-events` |
+| `KAFKA_EVENTS_GROUP_ID` | `query-api-events` |
 | `KAFKA_PROFILES_TOPIC` | `profile-updates` |
+| `KAFKA_PROFILES_GROUP_ID` | `query-api-subscriptions` |
 
 Set `KAFKA_BROKERS` to the isolated broker. For the native integration, set
 the consumer environment from the generated `manifest.json`, including isolated
-event/profile topics. The candidate pipelines supply the full33 profile
+event/profile topics and groups. The candidate pipelines supply the full33 profile
 emitter and flat after-image adapter; topic configuration alone does not start them. Both subscriptions use `isolation.level=read_committed` to hide
 aborted transactions. Pending profiles are scoped by tenant and canonical ID.
-The UI feed reads from the end of each topic while somebody is subscribed, joins no
-consumer group and commits no offsets; it keeps its sampling/buffering and is not the
-authoritative lossless event audit.
+The UI feed retains its sampling/buffering and offset commit behavior; it is not
+the authoritative lossless event audit.
 
 ## Storage qualification
 
