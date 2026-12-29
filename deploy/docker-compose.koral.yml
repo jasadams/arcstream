@@ -9,6 +9,9 @@ services:
     platform: linux/amd64
     environment:
       KORAL_CORES: "2"
+      KORAL_READ_BUFFER_SIZE: "${KORAL_READ_BUFFER_SIZE:-8388608}"
+      KORAL_STATE_MAX_MEMTABLE_SIZE: "${KORAL_STATE_MAX_MEMTABLE_SIZE:-16777216}"
+      KORAL_STATE_MAX_JOURNAL_SIZE: "${KORAL_STATE_MAX_JOURNAL_SIZE:-536870912}"
     volumes:
       - ./koral/identity.sql:/job/job.sql:ro
       - koral-identity-state:/state
@@ -24,6 +27,9 @@ services:
     platform: linux/amd64
     environment:
       KORAL_CORES: "2"
+      KORAL_READ_BUFFER_SIZE: "${KORAL_READ_BUFFER_SIZE:-8388608}"
+      KORAL_STATE_MAX_MEMTABLE_SIZE: "${KORAL_STATE_MAX_MEMTABLE_SIZE:-16777216}"
+      KORAL_STATE_MAX_JOURNAL_SIZE: "${KORAL_STATE_MAX_JOURNAL_SIZE:-536870912}"
     volumes:
       - ./koral/unified.sql:/job/job.sql:ro
       - koral-unified-state:/state
@@ -39,6 +45,9 @@ services:
     platform: linux/amd64
     environment:
       KORAL_CORES: "2"
+      KORAL_READ_BUFFER_SIZE: "${KORAL_READ_BUFFER_SIZE:-8388608}"
+      KORAL_STATE_MAX_MEMTABLE_SIZE: "${KORAL_STATE_MAX_MEMTABLE_SIZE:-16777216}"
+      KORAL_STATE_MAX_JOURNAL_SIZE: "${KORAL_STATE_MAX_JOURNAL_SIZE:-536870912}"
     volumes:
       - ./koral/merges.sql:/job/job.sql:ro
       - koral-merges-state:/state
@@ -54,6 +63,9 @@ services:
     platform: linux/amd64
     environment:
       KORAL_CORES: "2"
+      KORAL_READ_BUFFER_SIZE: "${KORAL_READ_BUFFER_SIZE:-8388608}"
+      KORAL_STATE_MAX_MEMTABLE_SIZE: "${KORAL_STATE_MAX_MEMTABLE_SIZE:-16777216}"
+      KORAL_STATE_MAX_JOURNAL_SIZE: "${KORAL_STATE_MAX_JOURNAL_SIZE:-536870912}"
     volumes:
       - ./koral/sessions.sql:/job/job.sql:ro
       - koral-sessions-state:/state
@@ -69,6 +81,11 @@ services:
     platform: linux/amd64
     environment:
       KORAL_CORES: "2"
+      KORAL_READ_BUFFER_SIZE: "${KORAL_READ_BUFFER_SIZE:-8388608}"
+      KORAL_STATE_MAX_MEMTABLE_SIZE: "${KORAL_STATE_MAX_MEMTABLE_SIZE:-16777216}"
+      KORAL_STATE_MAX_JOURNAL_SIZE: "${KORAL_STATE_MAX_JOURNAL_SIZE:-536870912}"
+      KORAL_GROUP_CACHE: "${KORAL_GROUP_CACHE:-1000000}"
+      KORAL_STATE_CACHE_SIZE: "${KORAL_STATE_CACHE_SIZE:-33554432}"
     volumes:
       - ./koral/profiles.sql:/job/job.sql:ro
       - koral-profiles-state:/state

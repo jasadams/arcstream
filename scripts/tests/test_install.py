@@ -2,6 +2,7 @@
 """Stubbed end-to-end checks for deploy/install.sh (no Docker daemon/network)."""
 import os
 import pathlib
+import re
 import stat
 import subprocess
 import tempfile
@@ -148,6 +149,40 @@ exit 0
                       '-f docker-compose.yml -f docker-compose.koral.yml down -v',
                       result.stderr)
         self.assertNotIn(' up -d ', log)
+
+    def test_koral_defaults_documented_and_wired_into_compose(self):
+        env_text = (REPO_ROOT / 'deploy' / '.env').read_text()
+        defaults = {
+            'KORAL_READ_BUFFER_SIZE': '8388608',
+            'KORAL_STATE_MAX_MEMTABLE_SIZE': '16777216',
+            'KORAL_STATE_MAX_JOURNAL_SIZE': '536870912',
+            'KORAL_GROUP_CACHE': '1000000',
+            'KORAL_STATE_CACHE_SIZE': '33554432',
+        }
+        for key, value in defaults.items():
+            self.assertIn(f'{key}={value}', env_text)
+        compose = (REPO_ROOT / 'deploy' / 'docker-compose.koral.yml').read_text()
+        services = ('koral-identity', 'koral-unified', 'koral-merges',
+                    'koral-sessions', 'koral-profiles')
+        all_jobs = ('KORAL_READ_BUFFER_SIZE', 'KORAL_STATE_MAX_MEMTABLE_SIZE',
+                    'KORAL_STATE_MAX_JOURNAL_SIZE')
+        profile_only = ('KORAL_GROUP_CACHE', 'KORAL_STATE_CACHE_SIZE')
+        for service in services:
+            match = re.search(
+                rf'^  {re.escape(service)}:\n(.*?)(?=^  \S|^\S|\Z)',
+                compose, re.S | re.M)
+            self.assertIsNotNone(match, service)
+            block = match.group(1)
+            for key in all_jobs:
+                self.assertIn(f'{key}: "${{{key}:-{defaults[key]}}}"', block, service)
+            for key in profile_only:
+                if service == 'koral-profiles':
+                    self.assertIn(f'{key}: "${{{key}:-{defaults[key]}}}"', block, service)
+                else:
+                    self.assertNotIn(key, block, service)
+        readme = (REPO_ROOT / 'README.md').read_text()
+        self.assertIn('PENDING', readme)
+        self.assertNotIn('12 GB', readme)
 
     def test_existing_volume_hint_works_for_old_install_without_env(self):
         result, log = self.run_install(

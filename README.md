@@ -8,6 +8,8 @@ The event producer writes events to Kascada. Five Koral SQL jobs process them in
 
 Requires Docker with the Compose plugin, curl, and `linux/amd64` container support.
 
+Memory requirement: **PENDING — the measured figure from the Koral 0.2.1 run will replace this placeholder (not guessed).**
+
 ```bash
 curl -fsSL https://raw.githubusercontent.com/jasadams/arcstream/main/deploy/install.sh | bash
 ```
