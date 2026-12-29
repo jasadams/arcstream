@@ -68,10 +68,7 @@ FROM closed_sessions GROUP BY tenant_id, canonical_id;
 
 -- The whole profile: one row per user, current whenever any part of it changes.
 CREATE VIEW profile_current AS
-SELECT c.tenant_id, c.canonical_id, c.first_seen, c.last_seen, c.total_events,
-  c.page_views, c.clicks, c.logins, c.feature_uses, c.user_id, c.last_page,
-  c.last_country, c.last_device, c.last_browser,
-  c.events_1d, c.events_7d, c.events_30d, c.events_90d,
+SELECT c.*,
   COALESCE(p.top_pages, CAST(ARRAY[] AS ARRAY<STRING>)) AS top_pages,
   COALESCE(f.top_features, CAST(ARRAY[] AS ARRAY<STRING>)) AS top_features,
   s.avg_session_duration_sec
