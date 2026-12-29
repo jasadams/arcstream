@@ -47,7 +47,7 @@ pub fn EventListPage() -> impl IntoView {
         |_| get_all_events(None, None),
     );
 
-    let paused = RwSignal::new(true);
+    let paused = RwSignal::new(false);
     let rows: RwSignal<Vec<EventEntry>> = RwSignal::new(Vec::new());
     // Route-owned "initial fetch resolved" flag. Drives the skeleton/empty/table
     // switch from a signal instead of reading the `events` resource inside the view,
@@ -94,6 +94,9 @@ pub fn EventListPage() -> impl IntoView {
 
         let EventStream(event_signal) = expect_context::<EventStream>();
 
+        // The stream outlives the page, so it still holds the last visit's final event.
+        event_signal.set(None);
+
         let ws_handle = send_wrapper::SendWrapper::new(
             crate::websocket::subscribe_live_events(event_signal),
         );
@@ -123,6 +126,10 @@ pub fn EventListPage() -> impl IntoView {
             let Some(owner) = owner.upgrade() else { return };
             owner.with(|| {
                 rows.update(|r| {
+                    // The stored events the page opened with may arrive live as well.
+                    if r.iter().any(|(id, _, _)| *id == eid) {
+                        return;
+                    }
                     r.insert(0, (eid, RwSignal::new(row), RwSignal::new(true)));
                     if r.len() > MAX_EVENTS {
                         r.truncate(MAX_EVENTS);
