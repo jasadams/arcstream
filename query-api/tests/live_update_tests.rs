@@ -37,6 +37,12 @@ impl Broker {
     }
 }
 
+fn profile(id: &str) -> String {
+    format!(
+        r#"{{"canonical_id":"{id}","tenant_id":"t","user_id":"","first_seen":0,"last_seen":0,"total_events":1,"events_1d":1,"events_7d":1,"events_30d":1,"events_90d":1,"avg_session_duration_sec":null,"page_views":1,"clicks":0,"logins":0,"feature_uses":0,"last_page":"/","last_country":"AU","last_device":"mobile","last_browser":"Safari","top_pages":[],"top_features":[],"action":"update"}}"#
+    )
+}
+
 /// Watches, stops watching while `missed` is written, watches again, and returns the name
 /// of the first thing the second visit is told about.
 async fn first_after_a_gap<T: Clone>(
@@ -111,13 +117,40 @@ async fn profile_updates_skip_what_was_written_while_nobody_watched() {
         &broker,
         "profile-updates",
         &sender,
-        |id| {
-            format!(
-                r#"{{"canonical_id":"{id}","tenant_id":"t","user_id":"","first_seen":0,"last_seen":0,"total_events":1,"events_1d":1,"events_7d":1,"events_30d":1,"events_90d":1,"avg_session_duration_sec":null,"page_views":1,"clicks":0,"logins":0,"feature_uses":0,"last_page":"/","last_country":"AU","last_device":"mobile","last_browser":"Safari","top_pages":[],"top_features":[],"action":"update"}}"#
-            )
-        },
+        profile,
         |update| update.canonical_id,
     )
     .await;
     assert_eq!(first, "new");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_record_that_cannot_be_decoded_does_not_end_the_updates() {
+    let broker = Broker::start("profile-updates");
+    let (sender, mut receiver) = broadcast::channel(64);
+    let servers = broker.cluster.bootstrap_servers();
+    let running = sender.clone();
+    tokio::spawn(async move {
+        consumer::run(running, &servers, "profile-updates").await
+    });
+
+    // Until one arrives the reader is not yet at the end of the topic.
+    timeout(Duration::from_secs(30), async {
+        loop {
+            broker.write("profile-updates", &profile("first")).await;
+            if timeout(Duration::from_millis(500), receiver.recv()).await.is_ok() {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("an update arrives");
+
+    broker.write("profile-updates", r#"{"canonical_id":"broken"}"#).await;
+    broker.write("profile-updates", &profile("after")).await;
+    timeout(Duration::from_secs(20), async {
+        while receiver.recv().await.expect("the stream is open").canonical_id != "after" {}
+    })
+    .await
+    .expect("the record after the bad one arrives");
 }

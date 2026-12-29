@@ -33,12 +33,8 @@ pub async fn run(
                             }
                             Ok(None) => {}
                             Err(error) => {
-                                for (_, update) in pending.drain() {
-                                    let _ = sender.send(update);
-                                }
-                                eprintln!("Profile consumer stopped at {}:{}:{}: {error}",
+                                eprintln!("Profile record skipped at {}:{}:{}: {error}",
                                     msg.topic(), msg.partition(), msg.offset());
-                                return;
                             }
                         }
                     }
