@@ -1324,8 +1324,16 @@ async fn main() {
 
         // === 5. Send events to Kafka (bounded in-flight for both modes) ===
         let msg_timestamp = sim_now.timestamp_millis();
-        for (tenant_id, json) in &events_to_send {
+        'send_events: for (tenant_id, json) in &events_to_send {
+            if shutdown.load(std::sync::atomic::Ordering::SeqCst) {
+                break 'send_events;
+            }
             loop {
+                if shutdown.load(std::sync::atomic::Ordering::SeqCst) {
+                    eprintln!("Kafka send aborted: shutdown requested");
+                    tally.record(&Err("shutdown requested"));
+                    break 'send_events;
+                }
                 let record = FutureRecord::to(&args.topic)
                     .key(tenant_id.as_str())
                     .payload(json.as_str())
