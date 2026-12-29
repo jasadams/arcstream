@@ -81,27 +81,64 @@ download_files() {
     info "Downloaded ${#files[@]} files"
 }
 
+check_engine_images() {
+    local koral flaredb
+    koral="$(awk -F= '$1 == "KORAL_IMAGE" { sub(/^[^=]*=/, ""); print; exit }' "${INSTALL_DIR}/.env")"
+    flaredb="$(awk -F= '$1 == "FLAREDB_IMAGE" { sub(/^[^=]*=/, ""); print; exit }' "${INSTALL_DIR}/.env")"
+    if printf '%s' "$koral" | grep -q 'f5b2a1a3e108b48374c36b37b7a581bb9ff7ea1f89c7c8ad179c8b8e889d7e7d'; then
+        error "KORAL_IMAGE is the old Koral 0.1.0 image without zstd support. Replace it in arcstream/.env with the Koral 0.2.0 digest."
+        return 1
+    fi
+    if printf '%s' "$flaredb" | grep -q '1241786057bddb7b09d7091821a5dc924cf351c1b4546264a27a97142500cadc'; then
+        error "FLAREDB_IMAGE is the old FlareDB image without zstd support. Replace it in arcstream/.env with the FLA-282 zstd digest."
+        return 1
+    fi
+    return 0
+}
+
 start_services() {
     cd "${INSTALL_DIR}"
     info "Pulling images and starting Kascada, Koral, FlareDB, the query API, dashboard, event producer and gateway..."
     docker compose --env-file .env "${COMPOSE_FILES[@]}" up -d
 }
 
+services_running() {
+    local running svc
+    running="$(cd "${INSTALL_DIR}" && docker compose --env-file .env "${COMPOSE_FILES[@]}" ps --status running --services 2>/dev/null || true)"
+    for svc in kascada flaredb event-producer query-api dashboard gateway \
+               koral-identity koral-unified koral-merges koral-sessions koral-profiles; do
+        printf '%s\n' "$running" | grep -qx "$svc" || return 1
+    done
+    return 0
+}
+
+data_flowing() {
+    local stats
+    stats="$(curl -sf -H 'Content-Type: application/json' \
+        -d '{"query":"{ dashboardStats { totalEvents totalUsers } }"}' \
+        http://localhost:3000/graphql 2>/dev/null || true)"
+    printf '%s' "$stats" | grep -Eq '"totalEvents"[[:space:]]*:[[:space:]]*[1-9][0-9]*' || return 1
+    printf '%s' "$stats" | grep -Eq '"totalUsers"[[:space:]]*:[[:space:]]*[1-9][0-9]*' || return 1
+    return 0
+}
+
 wait_for_ready() {
-    info "Waiting for the stack to become ready..."
-    local timeout=300 elapsed=0
+    info "Waiting for the stack to become ready and for live data to reach the query API..."
+    local timeout=600 elapsed=0
     printf "  "
     while ! curl -sf http://localhost:3000/health >/dev/null 2>&1 \
         || ! curl -sf http://localhost:3000/ >/dev/null 2>&1 \
         || ! curl -sf -H 'Content-Type: application/json' \
-             -d '{"query":"{ __typename }"}' http://localhost:3000/graphql | grep -q '"data"'; do
+             -d '{"query":"{ __typename }"}' http://localhost:3000/graphql | grep -q '"data"' \
+        || ! services_running \
+        || ! data_flowing; do
         printf "."
         sleep 5
         elapsed=$((elapsed + 5))
         if [ $elapsed -ge $timeout ]; then
             echo ""
-            warn "Timed out waiting for the dashboard and query API after ${timeout}s."
-            warn "Services may still be starting. Check status with:"
+            warn "Timed out waiting for the dashboard, query API, all services and live data after ${timeout}s."
+            warn "Services may still be starting or a pipeline job may be failing. Check status with:"
             warn "  cd arcstream && docker compose --env-file .env ${COMPOSE_FILES[*]} ps"
             warn "  cd arcstream && docker compose --env-file .env ${COMPOSE_FILES[*]} logs"
             return 1
@@ -132,6 +169,7 @@ main() {
     echo ""
     check_prereqs
     download_files
+    check_engine_images
     start_services
     wait_for_ready
     print_summary
