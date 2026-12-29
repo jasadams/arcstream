@@ -139,7 +139,7 @@ Both share one look: a full-width card with a dotted background, near-black boxe
 
 ### Analytics Page (`/analytics`)
 - **Header row:** "Live Analytics" title with pulsing green live dot on the left, time range selector (24h, 7d, 30d, 90d) on the right — same line
-- **Live callout:** Single-line accent-bordered status bar below the header. Left border 3px in `var(--accent)` (#D4944C), pulsing green dot, 13px DM Sans text, `var(--surface)` background. Content: "Every chart is answered by FlareDB from events that came through Kascada and Koral." Reads as a status indicator, not documentation.
+- **Live callout:** Single-line accent-bordered status bar below the header. Left border 3px in `var(--accent)` (#D4944C), pulsing green dot, 13px DM Sans text, `var(--surface)` background. Content: "Every chart is answered live by FlareDB, from events that came through Kascada and Koral seconds ago." Reads as a status indicator, not documentation.
 - **Metric cards row:** 5 cards in a horizontal row between the callout and charts. All values respond to the selected time range and animate with the odometer rolling-digit effect on change.
   - **Users** — unique active users in period (DISTINCTCOUNTHLL on canonical_id)
   - **Sessions** — total sessions in period (COUNT from sessions table)

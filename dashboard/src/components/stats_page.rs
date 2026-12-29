@@ -330,7 +330,7 @@ pub fn StatsPage() -> impl IntoView {
 
         <div class="live-callout">
             <span class="live-dot"></span>
-            "Every chart is answered by FlareDB from events that came through Kascada and Koral."
+            "Every chart is answered live by FlareDB, from events that came through Kascada and Koral seconds ago."
         </div>
 
         <div class="metric-cards">
