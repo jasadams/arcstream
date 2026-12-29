@@ -178,7 +178,7 @@ async fn a_slow_topic_loses_nothing() {
     }
 }
 
-/// Koral compresses what it writes with zstd, so the reader must be able to open it.
+/// Topics may be zstd-compressed, so the reader must be able to open them.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_zstd_compressed_record_is_read() {
     let broker = Broker::start();
