@@ -854,6 +854,84 @@ mod schema_tests {
     }
 
     #[tokio::test]
+    async fn quarter_rollups_group_full_dates_across_year_boundary() {
+        let dates: Vec<String> = (0..21)
+            .map(|offset| {
+                let start = chrono::NaiveDate::from_ymd_opt(2026, 12, 21).unwrap();
+                (start + chrono::Duration::days(offset))
+                    .format("%Y-%m-%d")
+                    .to_string()
+            })
+            .collect();
+        let schema = build_schema(
+            move |sql| {
+                if sql.contains("event_type") {
+                    return Ok(dates
+                        .iter()
+                        .map(|d| format!(
+                            r#"{{"time_bucket":"{d}","event_type":"page_view","value":1}}"#))
+                        .collect::<Vec<_>>()
+                        .join("\n"));
+                }
+                if sql.contains("DISTINCTCOUNTHLL") || sql.contains("COUNT(*) AS value") {
+                    return Ok(dates
+                        .iter()
+                        .map(|d| format!(
+                            r#"{{"time_bucket":"{d}","value":1}}"#))
+                        .collect::<Vec<_>>()
+                        .join("\n"));
+                }
+                if sql.contains("AVG(duration_sec)") {
+                    return Ok(dates
+                        .iter()
+                        .map(|d| format!(
+                            r#"{{"time_bucket":"{d}","value":10}}"#))
+                        .collect::<Vec<_>>()
+                        .join("\n"));
+                }
+                Ok("".into())
+            },
+            no_profile,
+        );
+
+        let expected = ["Dec 21", "Dec 28", "Jan 04"];
+        for (query, value_key) in [
+            ("{ eventsOverTime(range: QUARTER) { bucket group value } }", "eventsOverTime"),
+            ("{ usersOverTime(range: QUARTER) { bucket value } }", "usersOverTime"),
+            ("{ sessionsOverTime(range: QUARTER) { bucket value } }", "sessionsOverTime"),
+            ("{ avgSessionDuration(range: QUARTER) { bucket value } }", "avgSessionDuration"),
+        ] {
+            let resp = schema.execute(query).await;
+            assert!(resp.errors.is_empty(), "{value_key} errors: {:?}", resp.errors);
+            let data = resp.data.into_json().unwrap();
+            let points = data[value_key].as_array().unwrap();
+            assert_eq!(points.len(), 3, "{value_key}");
+            for (index, point) in points.iter().enumerate() {
+                assert_eq!(point["bucket"], expected[index], "{value_key}");
+                let expected_value = if value_key == "avgSessionDuration" { 10.0 } else { 7.0 };
+                assert_eq!(point["value"], expected_value, "{value_key}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn quarter_rollup_rejects_unreadable_date_bucket() {
+        let schema = build_schema(
+            |sql| {
+                if sql.contains("event_type") {
+                    return Ok(r#"{"time_bucket":"Jan 05","event_type":"page_view","value":1}"#.into());
+                }
+                Ok("".into())
+            },
+            no_profile,
+        );
+        let resp = schema
+            .execute(r#"{ eventsOverTime(range: QUARTER) { bucket group value } }"#)
+            .await;
+        assert!(!resp.errors.is_empty(), "unreadable date must return an error");
+    }
+
+    #[tokio::test]
     async fn events_over_time_formats_epoch_millis_buckets() {
         // FlareDB may return epoch millis when substr transform runs after
         // TIMESTAMP type conversion. 1779804000000 = 2026-05-26 14:00 UTC.

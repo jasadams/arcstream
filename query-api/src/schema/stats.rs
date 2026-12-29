@@ -285,19 +285,25 @@ impl StatsQuery {
             value: f64,
         }
         let rows: Vec<Row> = parse_jsonl(&result.body);
-        let points: Vec<GroupedTimeSeriesPoint> = rows
-            .into_iter()
-            .map(|r| GroupedTimeSeriesPoint {
-                bucket: format_time_bucket(&r.time_bucket, granularity),
-                group: r.event_type,
-                value: r.value,
-            })
-            .collect();
-
         if matches!(range, TimeRange::Quarter) {
-            Ok(rollup_grouped_to_weekly(points))
+            let daily = rows
+                .into_iter()
+                .map(|r| GroupedTimeSeriesPoint {
+                    bucket: r.time_bucket,
+                    group: r.event_type,
+                    value: r.value,
+                })
+                .collect();
+            rollup_grouped_to_weekly(daily).map_err(async_graphql::Error::new)
         } else {
-            Ok(points)
+            Ok(rows
+                .into_iter()
+                .map(|r| GroupedTimeSeriesPoint {
+                    bucket: format_time_bucket(&r.time_bucket, granularity),
+                    group: r.event_type,
+                    value: r.value,
+                })
+                .collect())
         }
     }
 
@@ -333,18 +339,20 @@ impl StatsQuery {
             value: f64,
         }
         let rows: Vec<Row> = parse_jsonl(&result.body);
-        let points: Vec<TimeSeriesPoint> = rows
-            .into_iter()
-            .map(|r| TimeSeriesPoint {
-                bucket: format_time_bucket(&r.time_bucket, granularity),
-                value: r.value,
-            })
-            .collect();
-
         if matches!(range, TimeRange::Quarter) {
-            Ok(rollup_to_weekly(points))
+            let daily = rows
+                .into_iter()
+                .map(|r| TimeSeriesPoint { bucket: r.time_bucket, value: r.value })
+                .collect();
+            rollup_to_weekly(daily).map_err(async_graphql::Error::new)
         } else {
-            Ok(points)
+            Ok(rows
+                .into_iter()
+                .map(|r| TimeSeriesPoint {
+                    bucket: format_time_bucket(&r.time_bucket, granularity),
+                    value: r.value,
+                })
+                .collect())
         }
     }
 
@@ -380,18 +388,20 @@ impl StatsQuery {
             value: f64,
         }
         let rows: Vec<Row> = parse_jsonl(&result.body);
-        let points: Vec<TimeSeriesPoint> = rows
-            .into_iter()
-            .map(|r| TimeSeriesPoint {
-                bucket: format_time_bucket(&r.time_bucket, granularity),
-                value: r.value,
-            })
-            .collect();
-
         if matches!(range, TimeRange::Quarter) {
-            Ok(rollup_to_weekly(points))
+            let daily = rows
+                .into_iter()
+                .map(|r| TimeSeriesPoint { bucket: r.time_bucket, value: r.value })
+                .collect();
+            rollup_to_weekly(daily).map_err(async_graphql::Error::new)
         } else {
-            Ok(points)
+            Ok(rows
+                .into_iter()
+                .map(|r| TimeSeriesPoint {
+                    bucket: format_time_bucket(&r.time_bucket, granularity),
+                    value: r.value,
+                })
+                .collect())
         }
     }
 
@@ -427,18 +437,23 @@ impl StatsQuery {
             value: f64,
         }
         let rows: Vec<Row> = parse_jsonl(&result.body);
-        let points: Vec<TimeSeriesPoint> = rows
-            .into_iter()
-            .map(|r| TimeSeriesPoint {
-                bucket: format_time_bucket(&r.time_bucket, granularity),
-                value: (r.value * 10.0).round() / 10.0,
-            })
-            .collect();
-
         if matches!(range, TimeRange::Quarter) {
-            Ok(rollup_avg_to_weekly(points))
+            let daily = rows
+                .into_iter()
+                .map(|r| TimeSeriesPoint {
+                    bucket: r.time_bucket,
+                    value: (r.value * 10.0).round() / 10.0,
+                })
+                .collect();
+            rollup_avg_to_weekly(daily).map_err(async_graphql::Error::new)
         } else {
-            Ok(points)
+            Ok(rows
+                .into_iter()
+                .map(|r| TimeSeriesPoint {
+                    bucket: format_time_bucket(&r.time_bucket, granularity),
+                    value: (r.value * 10.0).round() / 10.0,
+                })
+                .collect())
         }
     }
 
@@ -569,71 +584,74 @@ fn format_time_bucket(bucket: &str, granularity: &str) -> String {
     }
 }
 
-fn rollup_to_weekly(daily_points: Vec<TimeSeriesPoint>) -> Vec<TimeSeriesPoint> {
+fn parse_date_bucket(bucket: &str) -> Result<NaiveDate, String> {
+    let date = bucket.get(..10).unwrap_or(bucket);
+    NaiveDate::parse_from_str(date, "%Y-%m-%d")
+        .map_err(|_| format!("unreadable date bucket {bucket:?}"))
+}
+
+fn week_start(date: NaiveDate) -> Result<NaiveDate, String> {
+    use chrono::Datelike;
+    let iso = date.iso_week();
+    NaiveDate::from_isoywd_opt(iso.year(), iso.week(), chrono::Weekday::Mon)
+        .ok_or_else(|| format!("invalid ISO week for date {date}"))
+}
+
+fn rollup_to_weekly(daily_points: Vec<TimeSeriesPoint>) -> Result<Vec<TimeSeriesPoint>, String> {
     use std::collections::BTreeMap;
 
     let mut weeks: BTreeMap<NaiveDate, f64> = BTreeMap::new();
     for p in daily_points {
-        let week_start = parse_bucket_to_week_start(&p.bucket);
-        *weeks.entry(week_start).or_default() += p.value;
+        let date = parse_date_bucket(&p.bucket)?;
+        let start = week_start(date)?;
+        *weeks.entry(start).or_default() += p.value;
     }
-    weeks
+    Ok(weeks
         .into_iter()
         .map(|(date, value)| TimeSeriesPoint {
             bucket: date.format("%b %d").to_string(),
             value,
         })
-        .collect()
+        .collect())
 }
 
 fn rollup_grouped_to_weekly(
     daily_points: Vec<GroupedTimeSeriesPoint>,
-) -> Vec<GroupedTimeSeriesPoint> {
+) -> Result<Vec<GroupedTimeSeriesPoint>, String> {
     use std::collections::BTreeMap;
 
     let mut weeks: BTreeMap<(NaiveDate, String), f64> = BTreeMap::new();
     for p in daily_points {
-        let week_start = parse_bucket_to_week_start(&p.bucket);
-        *weeks.entry((week_start, p.group)).or_default() += p.value;
+        let date = parse_date_bucket(&p.bucket)?;
+        let start = week_start(date)?;
+        *weeks.entry((start, p.group)).or_default() += p.value;
     }
-    weeks
+    Ok(weeks
         .into_iter()
         .map(|((date, group), value)| GroupedTimeSeriesPoint {
             bucket: date.format("%b %d").to_string(),
             group,
             value,
         })
-        .collect()
+        .collect())
 }
 
-fn rollup_avg_to_weekly(daily_points: Vec<TimeSeriesPoint>) -> Vec<TimeSeriesPoint> {
+fn rollup_avg_to_weekly(daily_points: Vec<TimeSeriesPoint>) -> Result<Vec<TimeSeriesPoint>, String> {
     use std::collections::BTreeMap;
 
     let mut weeks: BTreeMap<NaiveDate, (f64, usize)> = BTreeMap::new();
     for p in daily_points {
-        let week_start = parse_bucket_to_week_start(&p.bucket);
-        let entry = weeks.entry(week_start).or_default();
+        let date = parse_date_bucket(&p.bucket)?;
+        let start = week_start(date)?;
+        let entry = weeks.entry(start).or_default();
         entry.0 += p.value;
         entry.1 += 1;
     }
-    weeks
+    Ok(weeks
         .into_iter()
         .map(|(date, (sum, count))| TimeSeriesPoint {
             bucket: date.format("%b %d").to_string(),
             value: ((sum / count as f64) * 10.0).round() / 10.0,
         })
-        .collect()
-}
-
-fn parse_bucket_to_week_start(bucket: &str) -> NaiveDate {
-    use chrono::Datelike;
-
-    NaiveDate::parse_from_str(bucket, "%b %d")
-        .or_else(|_| NaiveDate::parse_from_str(&format!("{} 2026", bucket), "%b %d %Y"))
-        .map(|d| {
-            let iso = d.iso_week();
-            NaiveDate::from_isoywd_opt(iso.year(), iso.week(), chrono::Weekday::Mon)
-                .unwrap_or(d)
-        })
-        .unwrap_or_else(|_| chrono::Utc::now().date_naive())
+        .collect())
 }

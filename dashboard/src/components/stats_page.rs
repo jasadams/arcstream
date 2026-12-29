@@ -547,6 +547,36 @@ mod tests {
     use super::*;
     use chartml_core::element::ChartElement;
 
+    #[test]
+    fn chart_specs_keep_api_order_and_duplicate_week_labels() {
+        let series = [
+            TimeSeriesPoint { bucket: "Dec 21".into(), value: 1.0 },
+            TimeSeriesPoint { bucket: "Dec 28".into(), value: 2.0 },
+            TimeSeriesPoint { bucket: "Jan 04".into(), value: 3.0 },
+            TimeSeriesPoint { bucket: "Jan 04".into(), value: 4.0 },
+        ];
+        let line = build_line_spec(&series, "");
+        let first = line.find("bucket: \"Dec 21\"").unwrap();
+        let second = line.find("bucket: \"Dec 28\"").unwrap();
+        let third = line.find("bucket: \"Jan 04\"").unwrap();
+        let fourth = line.rfind("bucket: \"Jan 04\"").unwrap();
+        assert!(first < second && second < third && third < fourth, "{line}");
+        assert_eq!(line.matches("bucket: \"Jan 04\"").count(), 2, "{line}");
+
+        let grouped = [
+            GroupedTimeSeriesPoint { bucket: "Dec 21".into(), group: "page_view".into(), value: 1.0 },
+            GroupedTimeSeriesPoint { bucket: "Dec 28".into(), group: "page_view".into(), value: 2.0 },
+            GroupedTimeSeriesPoint { bucket: "Jan 04".into(), group: "page_view".into(), value: 3.0 },
+            GroupedTimeSeriesPoint { bucket: "Jan 04".into(), group: "click".into(), value: 4.0 },
+        ];
+        let stacked = build_stacked_bar_spec(&grouped);
+        let first = stacked.find("bucket: \"Dec 21\"").unwrap();
+        let second = stacked.find("bucket: \"Dec 28\"").unwrap();
+        let third = stacked.find("bucket: \"Jan 04\"\n      group: \"Page View\"").unwrap();
+        let fourth = stacked.find("bucket: \"Jan 04\"\n      group: \"Click\"").unwrap();
+        assert!(first < second && second < third && third < fourth, "{stacked}");
+    }
+
     /// Every spec the Analytics page builds renders with the real library, at
     /// the 400px height `.chart-panel` in main.css reserves room for.
     #[test]
