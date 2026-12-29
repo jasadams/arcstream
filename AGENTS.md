@@ -21,11 +21,14 @@ in [`deploy/koral/README.md`](deploy/koral/README.md).
 The architecture page shows the job SQL from `deploy/koral`, included at build time, and a
 live sample of each topic from the query API's `topicRecords` subscription. A change to a job or
 topic changes the page: update `dashboard/src/components/pipeline/model.rs` (its tests check the
-links against the SQL) and, for a topic, `Topic` in `query-api/src/streaming/topic_feed.rs` in
+links against the SQL), the table columns in `dashboard/src/components/pipeline/records.rs` when a
+record's fields change and, for a topic, `Topic` in `query-api/src/streaming/topic_feed.rs`, all in
 the same change.
 
 ## Older code
 
-`flink/`, `pinot/`, `deploy/streamr-native/`, `deploy/native-test/`, `test/`, the base
-`deploy/docker-compose.yml`, `deploy/install.sh` and the files under `docs/arc-1*` belong to
-earlier versions of the pipeline. They do not describe how the current stack behaves.
+`flink/`, `pinot/`, `deploy/streamr-native/`, `deploy/native-test/`, `test/`,
+`deploy/install.sh` and the files under `docs/arc-1*` belong to earlier versions of the
+pipeline. They do not describe how the current stack behaves. The base
+`deploy/docker-compose.yml` is still used, with `deploy/docker-compose.koral.yml` laid over
+it; only its Redpanda and Flink services are replaced.

@@ -3,7 +3,7 @@ use leptos_meta::Title;
 use leptos_router::components::A;
 use crate::app::Tick;
 use crate::components::engines::{Engine, ENGINES, FLAREDB, KASCADA, KORAL};
-use crate::components::pipeline::{particles_svg, DiagramDefs, Pipeline};
+use crate::components::pipeline::{focus_element, particles_svg, DiagramButton, DiagramDefs, Pipeline};
 use crate::components::stats_bar::RollingCounter;
 use crate::server::api::get_dashboard_stats;
 
@@ -18,6 +18,18 @@ enum ArchNode {
 }
 
 impl ArchNode {
+    /// The id of its box in the diagram.
+    fn id(&self) -> &'static str {
+        match self {
+            Self::Producer => "arch-producer",
+            Self::Kascada => "arch-kascada",
+            Self::Koral => "arch-koral",
+            Self::FlareDB => "arch-flaredb",
+            Self::QueryApi => "arch-query-api",
+            Self::Dashboard => "arch-dashboard",
+        }
+    }
+
     fn title(&self) -> &'static str {
         match self {
             Self::Producer => "Event Producer",
@@ -131,6 +143,24 @@ fn capitalised(text: &str) -> String {
 }
 
 #[component]
+fn OverviewBox(
+    node: ArchNode,
+    active: RwSignal<Option<ArchNode>>,
+    on_toggle: Callback<ArchNode>,
+    children: Children,
+) -> impl IntoView {
+    view! {
+        <DiagramButton
+            id=node.id().to_owned()
+            label=node.title().to_owned()
+            controls="arch-detail"
+            open=Signal::derive(move || active.get() == Some(node))
+            on_toggle=Callback::new(move |()| on_toggle.run(node))
+            children=children />
+    }
+}
+
+#[component]
 pub fn AboutPage() -> impl IntoView {
     let active = RwSignal::new(None::<ArchNode>);
     let expanded = RwSignal::new(None::<usize>);
@@ -195,8 +225,15 @@ pub fn AboutPage() -> impl IntoView {
         }
     });
 
-    let toggle = move |node: ArchNode| {
+    // The box that opened the details, to give the keyboard back to on close.
+    let opener = StoredValue::new("");
+    let toggle = Callback::new(move |node: ArchNode| {
+        opener.set_value(node.id());
         active.update(|a| *a = if *a == Some(node) { None } else { Some(node) })
+    });
+    let close = move || {
+        active.set(None);
+        opener.with_value(|id| focus_element(id));
     };
 
     view! {
@@ -268,58 +305,19 @@ pub fn AboutPage() -> impl IntoView {
 
                     <g inner_html=particles.clone() style="pointer-events:none" />
 
-                    <g class="arch-node"
-                       class:active=move || active.get() == Some(ArchNode::Producer)
-                       role="button"
-                       tabindex="0"
-                       aria-label=ArchNode::Producer.title()
-                       aria-expanded=move || (active.get() == Some(ArchNode::Producer)).to_string()
-                       on:keydown=move |event| {
-                           let key = event.key();
-                           if key == "Enter" || key == " " {
-                               event.prevent_default();
-                               toggle(ArchNode::Producer);
-                           }
-                       }
-                       on:click=move |_| toggle(ArchNode::Producer)>
+                    <OverviewBox node=ArchNode::Producer active on_toggle=toggle>
                         <rect x="15" y="130" width="125" height="50" rx="8" class="arch-rect" />
                         <text x="77" y="152" class="arch-label">"Event Producer"</text>
                         <text x="77" y="168" class="arch-sublabel">"Simulated traffic"</text>
-                    </g>
+                    </OverviewBox>
 
-                    <g class="arch-node"
-                       class:active=move || active.get() == Some(ArchNode::Kascada)
-                       role="button"
-                       tabindex="0"
-                       aria-label=ArchNode::Kascada.title()
-                       aria-expanded=move || (active.get() == Some(ArchNode::Kascada)).to_string()
-                       on:keydown=move |event| {
-                           let key = event.key();
-                           if key == "Enter" || key == " " {
-                               event.prevent_default();
-                               toggle(ArchNode::Kascada);
-                           }
-                       }
-                       on:click=move |_| toggle(ArchNode::Kascada)>
+                    <OverviewBox node=ArchNode::Kascada active on_toggle=toggle>
                         <rect x="190" y="130" width="120" height="50" rx="8" class="arch-rect" />
                         <text x="250" y="152" class="arch-label">"Kascada"</text>
                         <text x="250" y="168" class="arch-sublabel">"Kafka-compatible"</text>
-                    </g>
+                    </OverviewBox>
 
-                    <g class="arch-node"
-                       class:active=move || active.get() == Some(ArchNode::Koral)
-                       role="button"
-                       tabindex="0"
-                       aria-label=ArchNode::Koral.title()
-                       aria-expanded=move || (active.get() == Some(ArchNode::Koral)).to_string()
-                       on:keydown=move |event| {
-                           let key = event.key();
-                           if key == "Enter" || key == " " {
-                               event.prevent_default();
-                               toggle(ArchNode::Koral);
-                           }
-                       }
-                       on:click=move |_| toggle(ArchNode::Koral)>
+                    <OverviewBox node=ArchNode::Koral active on_toggle=toggle>
                         <rect x="360" y="75" width="145" height="160" rx="8" class="arch-rect" />
                         <text x="432" y="98" class="arch-label">"Koral"</text>
                         <line x1="378" y1="108" x2="487" y2="108" class="arch-divider" />
@@ -328,67 +326,29 @@ pub fn AboutPage() -> impl IntoView {
                         <text x="432" y="171" class="arch-job">"Identity Merges"</text>
                         <text x="432" y="192" class="arch-job">"Sessionization"</text>
                         <text x="432" y="213" class="arch-job">"Profile Updater"</text>
-                    </g>
+                    </OverviewBox>
 
-                    <g class="arch-node"
-                       class:active=move || active.get() == Some(ArchNode::FlareDB)
-                       role="button"
-                       tabindex="0"
-                       aria-label=ArchNode::FlareDB.title()
-                       aria-expanded=move || (active.get() == Some(ArchNode::FlareDB)).to_string()
-                       on:keydown=move |event| {
-                           let key = event.key();
-                           if key == "Enter" || key == " " {
-                               event.prevent_default();
-                               toggle(ArchNode::FlareDB);
-                           }
-                       }
-                       on:click=move |_| toggle(ArchNode::FlareDB)>
+                    <OverviewBox node=ArchNode::FlareDB active on_toggle=toggle>
                         <rect x="555" y="130" width="130" height="50" rx="8" class="arch-rect" />
                         <text x="620" y="152" class="arch-label">"FlareDB"</text>
                         <text x="620" y="168" class="arch-sublabel">"Star-tree OLAP"</text>
-                    </g>
+                    </OverviewBox>
 
-                    <g class="arch-node"
-                       class:active=move || active.get() == Some(ArchNode::QueryApi)
-                       role="button"
-                       tabindex="0"
-                       aria-label=ArchNode::QueryApi.title()
-                       aria-expanded=move || (active.get() == Some(ArchNode::QueryApi)).to_string()
-                       on:keydown=move |event| {
-                           let key = event.key();
-                           if key == "Enter" || key == " " {
-                               event.prevent_default();
-                               toggle(ArchNode::QueryApi);
-                           }
-                       }
-                       on:click=move |_| toggle(ArchNode::QueryApi)>
+                    <OverviewBox node=ArchNode::QueryApi active on_toggle=toggle>
                         <rect x="735" y="130" width="130" height="50" rx="8" class="arch-rect" />
                         <text x="800" y="152" class="arch-label">"Query API"</text>
                         <text x="800" y="168" class="arch-sublabel">"GraphQL + WS"</text>
-                    </g>
+                    </OverviewBox>
 
-                    <g class="arch-node"
-                       class:active=move || active.get() == Some(ArchNode::Dashboard)
-                       role="button"
-                       tabindex="0"
-                       aria-label=ArchNode::Dashboard.title()
-                       aria-expanded=move || (active.get() == Some(ArchNode::Dashboard)).to_string()
-                       on:keydown=move |event| {
-                           let key = event.key();
-                           if key == "Enter" || key == " " {
-                               event.prevent_default();
-                               toggle(ArchNode::Dashboard);
-                           }
-                       }
-                       on:click=move |_| toggle(ArchNode::Dashboard)>
+                    <OverviewBox node=ArchNode::Dashboard active on_toggle=toggle>
                         <rect x="915" y="130" width="130" height="50" rx="8" class="arch-rect" />
                         <text x="980" y="152" class="arch-label">"Dashboard"</text>
                         <text x="980" y="168" class="arch-sublabel">"Leptos + WASM"</text>
-                    </g>
+                    </OverviewBox>
                 </svg>
             </div>
 
+            <div id="arch-detail">
             {move || active.get().map(|node| view! {
                 <div class="node-detail">
                     <div class="node-detail-header">
@@ -398,8 +358,8 @@ pub fn AboutPage() -> impl IntoView {
                                 {node.engine().map_or(node.description(), |engine| engine.pitch)}
                             </p>
                         </div>
-                        <button class="node-detail-close"
-                                on:click=move |_| active.set(None)>
+                        <button class="node-detail-close" aria-label="Close details"
+                                on:click=move |_| close()>
                             "\u{2715}"
                         </button>
                     </div>
@@ -418,6 +378,7 @@ pub fn AboutPage() -> impl IntoView {
                     })}
                 </div>
             })}
+            </div>
 
             <div class="install-section">
                 <span class="install-label">"Run it yourself"</span>

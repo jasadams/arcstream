@@ -128,8 +128,7 @@ fn cell(record: &Value, column: &Column) -> Option<String> {
         Time => match value.as_i64() {
             Some(millis) => chrono::DateTime::from_timestamp_millis(millis)
                 .map(|at| at.format("%H:%M:%S").to_string()),
-            // "2026-01-31 12:34:56.789"
-            None => text.get(11..19).map(str::to_owned),
+            None => crate::util::parse_timestamp(&text).map(|at| at.format("%H:%M:%S").to_string()),
         },
         Duration => value.as_u64().map(duration),
     }
@@ -172,10 +171,15 @@ impl Feed {
             source,
             cells: columns.iter().map(|column| cell(&value, column)).collect(),
         };
-        self.latest.push_front(row.clone());
+        // Newest on top. A new connection sends the topic's last records, which can include
+        // ones the sample skipped, older than some already held.
+        let place = |rows: &VecDeque<Row>| {
+            rows.iter().position(|held| held.source.1 <= row.source.1).unwrap_or(rows.len())
+        };
+        self.latest.insert(place(&self.latest), row.clone());
         self.latest.truncate(ROWS);
         if !self.paused {
-            self.shown.push_front(row);
+            self.shown.insert(place(&self.shown), row);
             self.shown.truncate(ROWS + 1);
             self.moves = if record.backlog { 0 } else { self.moves + 1 };
         }
@@ -375,6 +379,25 @@ mod tests {
         assert_eq!(
             cells("raw-events", json!({ "event_type": "", "tenant_id": null, "user_id": "" })),
             ["-"; 6]);
+    }
+
+    #[test]
+    fn records_sent_again_after_a_reconnect_stay_in_time_order() {
+        let mut feed = Feed::default();
+        let columns = columns("raw-events");
+        let at = |n: usize, backlog| TopicRecord {
+            time: format!("2026-01-01 00:00:{n:02}.000"),
+            ..record(json!({ "event_type": n.to_string() }), backlog)
+        };
+        // The sample holds every other record; a new connection sends the last six of all.
+        for n in [2, 4, 6, 8, 10, 12] {
+            feed.add(columns, at(n, false));
+        }
+        for n in 7..=12 {
+            feed.add(columns, at(n, true));
+        }
+        assert_eq!(events(&feed.latest), numbers(7..13));
+        assert_eq!(events(&feed.shown)[..ROWS], numbers(7..13));
     }
 
     #[test]

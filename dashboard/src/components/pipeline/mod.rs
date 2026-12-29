@@ -113,29 +113,20 @@ pub fn Pipeline() -> impl IntoView {
                     let first = y + height / 2.0 - (lines.len() as f32 * 13.0 + 11.0) / 2.0 + 10.0;
                     let tag_y = first + lines.len() as f32 * 13.0 + 1.0;
                     view! {
-                        <g id=format!("{}-{id}", prefix(layout))
-                           class="arch-node pl-node"
-                           class:active=open
-                           data-item=id
-                           role="button"
-                           tabindex="0"
-                           aria-label=format!("{}, {}", item.name, item.tag)
-                           aria-expanded=move || open().to_string()
-                           aria-controls="pl-detail"
-                           on:click=move |_| toggle(id, layout)
-                           on:keydown=move |event| {
-                               let key = event.key();
-                               if key == "Enter" || key == " " {
-                                   event.prevent_default();
-                                   toggle(id, layout);
-                               }
-                           }>
+                        <DiagramButton
+                            id=format!("{}-{id}", prefix(layout))
+                            kind="pl-node"
+                            item=id
+                            label=format!("{}, {}", item.name, item.tag)
+                            controls="pl-detail"
+                            open=Signal::derive(open)
+                            on_toggle=Callback::new(move |()| toggle(id, layout))>
                             <rect x=x y=y width=width height=height rx=radius class="arch-rect" />
                             {lines.into_iter().zip(0u8..).map(|(line, n)| view! {
                                 <text x=centre y=first + f32::from(n) * 13.0 class="arch-label">{line}</text>
                             }).collect_view()}
                             <text x=centre y=tag_y class="arch-sublabel">{model::label(item)}</text>
-                        </g>
+                        </DiagramButton>
                     }
                 }).collect_view()}
             </svg>
@@ -154,26 +145,71 @@ pub fn Pipeline() -> impl IntoView {
             {diagram(Layout::Tall)}
         </div>
 
-        <div id="pl-detail" aria-live="polite">
-            {move || active.get().map(|id| {
-                let item = model::item(id);
-                view! {
-                    <div class="node-detail pl-detail">
-                        <div class="node-detail-header">
-                            <div>
-                                <div class="pl-kind">{item.tag}</div>
-                                <h3 class="node-detail-title">{item.name}</h3>
-                                <p class="node-detail-desc">{summary(item)}</p>
+        <div id="pl-detail">
+            // Keyed, so another item's details start closed and scrolled to the top.
+            <For
+                each=move || active.get()
+                key=|id| *id
+                children=move |id| {
+                    let item = model::item(id);
+                    view! {
+                        <div class="node-detail pl-detail">
+                            <div class="node-detail-header">
+                                <div>
+                                    <div class="pl-kind">{item.tag}</div>
+                                    <h3 class="node-detail-title">{item.name}</h3>
+                                    <p class="node-detail-desc">{summary(item)}</p>
+                                </div>
+                                <button class="node-detail-close" aria-label="Close details" on:click=move |_| close()>
+                                    "\u{2715}"
+                                </button>
                             </div>
-                            <button class="node-detail-close" aria-label="Close details" on:click=move |_| close()>
-                                "\u{2715}"
-                            </button>
+                            {details_view(item)}
                         </div>
-                        {details_view(item)}
-                    </div>
+                    }
                 }
-            })}
+            />
         </div>
+    }
+}
+
+/// A box in either diagram that opens and closes its details, by mouse or keyboard.
+#[component]
+pub fn DiagramButton(
+    id: String,
+    /// A class beside the shared `arch-node`.
+    #[prop(optional)]
+    kind: &'static str,
+    /// The pipeline item the box stands for.
+    #[prop(optional)]
+    item: Option<&'static str>,
+    label: String,
+    /// The element the details appear in.
+    controls: &'static str,
+    open: Signal<bool>,
+    on_toggle: Callback<()>,
+    children: Children,
+) -> impl IntoView {
+    view! {
+        <g id=id
+           class=format!("arch-node {kind}")
+           class:active=move || open.get()
+           data-item=item
+           role="button"
+           tabindex="0"
+           aria-label=label
+           aria-expanded=move || open.get().to_string()
+           aria-controls=controls
+           on:click=move |_| on_toggle.run(())
+           on:keydown=move |event| {
+               let key = event.key();
+               if key == "Enter" || key == " " {
+                   event.prevent_default();
+                   on_toggle.run(());
+               }
+           }>
+            {children()}
+        </g>
     }
 }
 
@@ -186,7 +222,7 @@ fn summary(item: &Item) -> &'static str {
 }
 
 #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
-fn focus_element(id: &str) {
+pub fn focus_element(id: &str) {
     #[cfg(feature = "hydrate")]
     {
         use wasm_bindgen::JsCast;

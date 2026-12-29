@@ -1762,6 +1762,8 @@ tbody.pl-roll-b { animation: pl-roll-b 350ms ease-out; }
 @media (max-width: 999px) {
     .pl-wide { display: none; }
     .pl-tall { display: block; }
+    /* Room to scroll the end of the page above the open sheet. */
+    .about-page:has(.pl-detail) { padding-bottom: 70vh; }
     .pl-detail {
         position: fixed;
         left: 0;

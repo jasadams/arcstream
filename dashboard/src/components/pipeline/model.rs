@@ -380,8 +380,8 @@ pub const ITEMS: [Item; 15] = [
         lines: &["Query API"],
         details: Details::Service {
             does: "A GraphQL service. It answers queries by running SQL on FlareDB. For live \
-                   updates it reads unified-events and profile-updates itself, from the newest \
-                   record, and pushes them to subscribed browsers over WebSockets. It also reads whichever \
+                   updates it reads unified-events and profile-updates itself and pushes new \
+                   records to subscribed browsers over WebSockets. It also reads whichever \
                    topic is open on this page, to show a sample of its records.",
         },
     },
