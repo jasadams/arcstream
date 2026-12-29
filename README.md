@@ -8,7 +8,7 @@ The event producer writes events to Kascada. Five Koral SQL jobs process them in
 
 Requires Docker with the Compose plugin, curl, and `linux/amd64` container support.
 
-Memory requirement: **PENDING — the measured figure from the Koral 0.2.1 run will replace this placeholder (not guessed).**
+Memory requirement: the per-service `mem_limit` values in the Compose files add up to about 9.6 GB, so give Docker about 10 GB. With lower limits the same stack loaded 123 million events within 4 GB.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/jasadams/arcstream/main/deploy/install.sh | bash

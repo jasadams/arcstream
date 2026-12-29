@@ -181,7 +181,9 @@ exit 0
                 else:
                     self.assertNotIn(key, block, service)
         readme = (REPO_ROOT / 'README.md').read_text()
-        self.assertIn('PENDING', readme)
+        self.assertIn('about 10 GB', readme)
+        self.assertIn('123 million events within 4 GB', readme)
+        self.assertNotIn('PENDING', readme)
         self.assertNotIn('12 GB', readme)
 
     def test_existing_volume_hint_works_for_old_install_without_env(self):
