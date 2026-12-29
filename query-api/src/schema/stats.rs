@@ -15,22 +15,27 @@ pub enum TimeRange {
 }
 
 impl TimeRange {
-    fn cutoff_timestamp(self) -> String {
-        let seconds: i64 = match self {
-            TimeRange::Day => 86_400,
+    fn window_seconds(self) -> i64 {
+        match self {
+            TimeRange::Day => 24 * 3_600,
             TimeRange::Week => 7 * 86_400,
             TimeRange::Month => 30 * 86_400,
             TimeRange::Quarter => 90 * 86_400,
-        };
-        let raw = Utc::now() - chrono::Duration::seconds(seconds);
-        let floored = match self {
-            TimeRange::Day => raw
-                .duration_trunc(chrono::Duration::hours(1))
-                .unwrap_or(raw),
-            _ => raw
-                .duration_trunc(chrono::Duration::days(1))
-                .unwrap_or(raw),
-        };
+        }
+    }
+
+    fn filter_bucket_seconds(self) -> i64 {
+        match self {
+            TimeRange::Day => 3_600,
+            _ => 86_400,
+        }
+    }
+
+    fn cutoff_timestamp(self) -> String {
+        let raw = Utc::now() - chrono::Duration::seconds(self.window_seconds());
+        let floored = raw
+            .duration_trunc(chrono::Duration::seconds(self.filter_bucket_seconds()))
+            .unwrap_or(raw);
         floored.format("%Y-%m-%d %H:%M:%S").to_string()
     }
 
@@ -58,12 +63,9 @@ impl TimeRange {
     }
 
     fn query_limit(self) -> u32 {
-        match self {
-            TimeRange::Day => 24,
-            TimeRange::Week => 7,
-            TimeRange::Month => 30,
-            TimeRange::Quarter => 90,
-        }
+        // Inclusive filter window: one more bucket than the window length so
+        // the newest bucket is not dropped and totals use the same filter.
+        (self.window_seconds() / self.filter_bucket_seconds() + 1) as u32
     }
 
     fn profiles_filter(self) -> String {
@@ -261,6 +263,7 @@ impl StatsQuery {
         let granularity = range.bucket_granularity();
         let time_col = range.events_time_column();
 
+        // Room for every event_type in each bucket of the inclusive window.
         let limit = range.query_limit() * 20;
         let sql = format!(
             "SELECT {time_col} AS time_bucket, \

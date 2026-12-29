@@ -854,6 +854,78 @@ mod schema_tests {
     }
 
     #[tokio::test]
+    async fn every_range_and_chart_keeps_newest_bucket() {
+        let start = chrono::NaiveDate::from_ymd_opt(2026, 10, 6).unwrap();
+        let cases: [(&str, usize, String, String); 4] = [
+            ("DAY", 25, "2026-05-26".into(), "00:00".into()),
+            ("WEEK", 8, "2026-12-21".into(), "Dec 28".into()),
+            ("MONTH", 31, "2027-01-01".into(), "Jan 31".into()),
+            ("QUARTER", 91, start.format("%Y-%m-%d").to_string(), "Jan 04".into()),
+        ];
+        for (range, count, first, newest_label) in cases {
+            let buckets: Vec<String> = if range == "DAY" {
+                (0..count)
+                    .map(|i| {
+                        if i < 24 {
+                            format!("2026-05-26 {i:02}")
+                        } else {
+                            "2026-05-27 00".to_string()
+                        }
+                    })
+                    .collect()
+            } else {
+                let first_date = chrono::NaiveDate::parse_from_str(&first, "%Y-%m-%d").unwrap();
+                (0..count)
+                    .map(|i| (first_date + chrono::Duration::days(i as i64))
+                        .format("%Y-%m-%d").to_string())
+                    .collect()
+            };
+            let schema = build_schema(
+                move |sql| {
+                    if sql.contains("event_type") {
+                        return Ok(buckets
+                            .iter()
+                            .enumerate()
+                            .map(|(i, b)| format!(
+                                r#"{{"time_bucket":"{b}","event_type":"page_view","value":{}}}"#,
+                                i + 1))
+                            .collect::<Vec<_>>()
+                            .join("\n"));
+                    }
+                    if sql.contains("DISTINCTCOUNTHLL") || sql.contains("COUNT(*) AS value")
+                        || sql.contains("AVG(duration_sec)")
+                    {
+                        return Ok(buckets
+                            .iter()
+                            .enumerate()
+                            .map(|(i, b)| format!(
+                                r#"{{"time_bucket":"{b}","value":{}}}"#, i + 1))
+                            .collect::<Vec<_>>()
+                            .join("\n"));
+                    }
+                    Ok("".into())
+                },
+                no_profile,
+            );
+            for (query, key) in [
+                ("eventsOverTime", "eventsOverTime"),
+                ("usersOverTime", "usersOverTime"),
+                ("sessionsOverTime", "sessionsOverTime"),
+                ("avgSessionDuration", "avgSessionDuration"),
+            ] {
+                let gql = format!("{{ {query}(range: {range}) {{ bucket value }} }}");
+                let resp = schema.execute(&gql).await;
+                assert!(resp.errors.is_empty(), "{range} {query}: {:?}", resp.errors);
+                let data = resp.data.into_json().unwrap();
+                let points = data[key].as_array().unwrap();
+                let last = points.last().expect("at least one point");
+                assert_eq!(last["bucket"], newest_label, "{range} {query}");
+                assert_eq!(last["value"], count as f64, "{range} {query}");
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn quarter_rollups_group_full_dates_across_year_boundary() {
         let dates: Vec<String> = (0..21)
             .map(|offset| {
