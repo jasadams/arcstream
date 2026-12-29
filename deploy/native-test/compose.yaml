@@ -33,9 +33,7 @@ services:
       FLAREDB_URL: http://flaredb:8099
       KAFKA_BROKERS: ${KAFKA_BROKERS}
       KAFKA_EVENTS_TOPIC: ${NATIVE_NAMESPACE}-unified-events
-      KAFKA_EVENTS_GROUP_ID: ${NATIVE_NAMESPACE}-api-events
       KAFKA_PROFILES_TOPIC: ${NATIVE_NAMESPACE}-profiles
-      KAFKA_PROFILES_GROUP_ID: ${NATIVE_NAMESPACE}-api-profiles
     depends_on: [flaredb]
     restart: unless-stopped
   dashboard:

@@ -11,14 +11,13 @@ use crate::util::*;
 #[cfg(feature = "hydrate")]
 const MAX_EVENTS: usize = 200;
 
-/// The rows the page opens with. The store can hold an event twice (after a crash), and the
-/// table is keyed by event id.
-fn stored_rows(events: Vec<EventRow>) -> Vec<EventEntry> {
+/// `events` without repeats. The store can hold an event twice (after a crash), and the
+/// event tables are keyed by event id.
+pub(crate) fn unique_events(events: Vec<EventRow>) -> Vec<EventRow> {
     let mut seen = std::collections::HashSet::new();
     events
         .into_iter()
         .filter(|event| seen.insert(event.event_id.clone()))
-        .map(|event| (event.event_id.clone(), event, ArcRwSignal::new(false)))
         .collect()
 }
 
@@ -73,7 +72,10 @@ pub fn EventListPage() -> impl IntoView {
         match events.get() {
             Some(Ok(result)) => {
                 dev.query_stats.update(|s| s.extend(result.stats));
-                let new_rows = stored_rows(result.data);
+                let new_rows: Vec<EventEntry> = unique_events(result.data)
+                    .into_iter()
+                    .map(|e| (e.event_id.clone(), e, ArcRwSignal::new(false)))
+                    .collect();
                 rows.set(new_rows);
                 error.set(None);
                 loaded.set(true);
@@ -289,7 +291,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_stored_event_held_twice_is_one_row() {
+    fn a_stored_event_held_twice_is_listed_once() {
         let event = |id: &str| -> EventRow {
             serde_json::from_value(serde_json::json!({
                 "eventId": id, "eventType": "click", "tenantId": "t", "eventTime": "2026-01-01 00:00:00.000",
@@ -298,8 +300,8 @@ mod tests {
             }))
             .expect("event")
         };
-        let rows = stored_rows(vec![event("one"), event("one"), event("two")]);
-        let ids: Vec<&str> = rows.iter().map(|(id, _, _)| id.as_str()).collect();
+        let unique = unique_events(vec![event("one"), event("one"), event("two")]);
+        let ids: Vec<&str> = unique.iter().map(|event| event.event_id.as_str()).collect();
         assert_eq!(ids, ["one", "two"]);
     }
 }

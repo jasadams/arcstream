@@ -15,6 +15,27 @@ use crate::server::api::{get_users, get_user_count, get_dashboard_stats, UserPro
 use crate::server::api::LiveProfile;
 use crate::util::*;
 
+/// Puts a fetched page in the table. Somebody already in it keeps their state: the table
+/// keeps their row, which is bound to that state.
+fn show_page(cache: UserListCache, fetched: Vec<UserProfile>) {
+    let mut rows = Vec::with_capacity(fetched.len());
+    let mut lookup = HashMap::with_capacity(fetched.len());
+    for user in fetched {
+        let key = (user.tenant_id.clone(), user.canonical_id.clone());
+        let user = match cache.lookup.with_value(|shown| shown.get(&key).cloned()) {
+            Some(shown) => {
+                shown.set(user);
+                shown
+            }
+            None => ArcRwSignal::new(user),
+        };
+        lookup.insert(key.clone(), user.clone());
+        rows.push((key, user, ArcRwSignal::new(false)));
+    }
+    cache.lookup.set_value(lookup);
+    cache.rows.set(rows);
+}
+
 /// The order of the first page: newest first seen first, as it is fetched.
 #[cfg(any(feature = "hydrate", test))]
 fn page_order(left: (&ProfileKey, &str), right: (&ProfileKey, &str)) -> std::cmp::Ordering {
@@ -167,17 +188,7 @@ pub fn UserListPage() -> impl IntoView {
                 }
             } else {
                 last_page.set_value(Some(current_page));
-                let mut nr = Vec::with_capacity(fetched.len());
-                let mut nl = HashMap::with_capacity(fetched.len());
-                for user in fetched {
-                    let key = (user.tenant_id.clone(), user.canonical_id.clone());
-                    let sig = ArcRwSignal::new(user);
-                    let is_new = ArcRwSignal::new(false);
-                    nl.insert(key.clone(), sig.clone());
-                    nr.push((key, sig, is_new));
-                }
-                lookup.set_value(nl);
-                rows.set(nr);
+                show_page(cache, fetched);
             }
         });
     }
@@ -226,17 +237,7 @@ pub fn UserListPage() -> impl IntoView {
                                     dev.query_stats.update(|s| s.extend(result.stats));
                                     let fetched = result.data;
                                     last_page.set_value(Some(current_page));
-                                    let mut nr = Vec::with_capacity(fetched.len());
-                                    let mut nl = HashMap::with_capacity(fetched.len());
-                                    for user in fetched {
-                                        let key = (user.tenant_id.clone(), user.canonical_id.clone());
-                                        let sig = ArcRwSignal::new(user);
-                                        let is_new = ArcRwSignal::new(false);
-                                        nl.insert(key.clone(), sig.clone());
-                                        nr.push((key, sig, is_new));
-                                    }
-                                    lookup.set_value(nl);
-                                    rows.set(nr);
+                                    show_page(cache, fetched);
                                 }
                                 Some(Err(e)) => {
                                     return Some(view! { <div class="loading">{format!("Error: {e}")}</div> }.into_any());
@@ -513,6 +514,30 @@ mod profile_snapshot_tests {
             assert_eq!(keys.first().unwrap(), "newest-unknown");
             assert!(!keys.iter().any(|key| key == "person-25"));
             assert!(!cache.lookup.with_value(|m| m.contains_key(&("tenant-a".into(), "person-25".into()))));
+        });
+    }
+
+    #[test]
+    fn a_person_still_on_the_page_keeps_the_state_their_row_shows() {
+        let owner = Owner::new();
+        owner.with(|| {
+            let cache = UserListCache {
+                page: RwSignal::new(0), rows: RwSignal::new(Vec::new()),
+                lookup: StoredValue::new(HashMap::new()), last_fetched_page: StoredValue::new(None),
+                total: RwSignal::new(None),
+            };
+            let mut person = profile("tenant-a");
+            show_page(cache, vec![UserProfile::from(&person)]);
+            // The table keeps the view of a row whose key stays, and with it this handle.
+            let shown = cache.rows.get_untracked()[0].1.clone();
+
+            person.total_events = 2;
+            show_page(cache, vec![UserProfile::from(&person)]);
+            assert_eq!(shown.get_untracked().total_events, 2);
+
+            person.total_events = 3;
+            apply_profile_snapshot(cache, &person);
+            assert_eq!(shown.get_untracked().total_events, 3);
         });
     }
 

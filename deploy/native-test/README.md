@@ -68,7 +68,7 @@ than replacing configuration. Save `bundle/receipt.json` (source and rendered fi
 receipt. Configure namespace topics and transaction recovery journals under the
 existing Kafka administration policy before launch. Recovery journals must retain
 transaction markers using the qualified compact-only policy; no raw topic settings
-are changed here. All output topics and API consumer groups use the namespace.
+are changed here. All output topics use the namespace.
 The raw source reads earliest available committed Kafka input.
 
 Bootstrap waits finitely for the API, validates all five queries before creating
