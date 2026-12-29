@@ -86,8 +86,9 @@ in raw-events. A run without its final line fails the check. `subscription-check
 requires both `profileUpdates` and `liveEvents` to deliver.
 
 This stack run does not exercise identity merges: the producer rarely makes one in a short run
-(see `identity-merges` staying empty). Koral's `tests/it/identity.rs` checks the merges SQL, and
-an earlier, longer form of the identity SQL, against a Flink oracle and across a restart.
+(see `identity-merges` staying empty). Koral's `tests/it/identity.rs` checks an earlier, longer
+form of the identity SQL against a Flink oracle and across a restart, and its `tests/it/kafka.rs`
+runs the merges SQL on a few sample rows.
 
 The current identity, sessions and profiles SQL were checked for crash recovery separately. Each
 job was killed with `kill -9` four times partway through about 127,000 events, restarted on the
