@@ -144,7 +144,7 @@
           ]
         }
       ],
-      "max_leaf_records": 10000
+      "max_leaf_records": 1000
     },
     "sortedColumn": "event_time"
   }
