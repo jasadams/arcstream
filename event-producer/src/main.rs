@@ -700,8 +700,9 @@ impl SendTally {
     }
 }
 
-/// Backfilled events sent but not yet acknowledged by the broker, at most.
-const MAX_UNACKNOWLEDGED: usize = 500_000;
+/// Backfilled events sent but not yet acknowledged by the broker, at most
+/// (lowered with the librdkafka queue caps for the 128Mi history Job).
+const MAX_UNACKNOWLEDGED: usize = 2_048;
 
 /// Wait for the broker's answer to one backfilled event and count it.
 async fn record_delivery(tally: &mut SendTally, delivery: Option<DeliveryFuture>) {
@@ -775,20 +776,23 @@ async fn main() {
 
     // --- Kafka producer (with throughput tuning for backfill) ---
     let mut producer_config = ClientConfig::new();
+    // Bound librdkafka memory for both the 128Mi history Job and 64Mi live
+    // producer: small batches/queue and explicit in-flight cap. Both modes write
+    // raw-events with explicit lz4 (the disk/zstd planning assumes lz4).
     producer_config
         .set("bootstrap.servers", &args.broker)
-        // Both the history backfill and the live producer write raw-events with
-        // explicit lz4 (the disk/zstd planning assumes raw-events is lz4).
-        .set("compression.type", "lz4");
+        .set("compression.type", "lz4")
+        .set("batch.size", "262144")
+        .set("queue.buffering.max.messages", "8192")
+        .set("queue.buffering.max.kbytes", "16384")
+        .set("max.in.flight.requests.per.connection", "5");
 
     if args.backfill {
         // Events wait in a long queue here, so they keep librdkafka's default
         // delivery timeout; idempotence keeps retried batches in order.
         producer_config
             .set("enable.idempotence", "true")
-            .set("batch.size", "1000000")
-            .set("linger.ms", "100")
-            .set("queue.buffering.max.messages", "1000000");
+            .set("linger.ms", "100");
     } else {
         producer_config.set("message.timeout.ms", "5000");
     }
