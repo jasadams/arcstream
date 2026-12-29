@@ -150,9 +150,13 @@ fn record_of(message: &BorrowedMessage<'_>, ends: &[i64]) -> Option<TopicRecord>
     Some(TopicRecord { json, time, backlog })
 }
 
-/// Puts `consumer` on the last [`RECENT_RECORDS`] of every partition of `topic`, and
+/// Puts `consumer` on the last `recent` records of `topic`, shared over its partitions, and
 /// returns for each partition the offset where new records begin.
-fn assign_at_end(consumer: &StreamConsumer, topic: &str) -> Result<Vec<i64>, String> {
+pub(super) fn assign_at_end(
+    consumer: &StreamConsumer,
+    topic: &str,
+    recent: usize,
+) -> Result<Vec<i64>, String> {
     let metadata = consumer
         .fetch_metadata(Some(topic), BROKER_TIMEOUT)
         .map_err(|e| e.to_string())?;
@@ -164,7 +168,7 @@ fn assign_at_end(consumer: &StreamConsumer, topic: &str) -> Result<Vec<i64>, Str
     if partitions == 0 {
         return Err("the topic does not exist yet".into());
     }
-    let each = RECENT_RECORDS.div_ceil(partitions) as i64;
+    let each = recent.div_ceil(partitions) as i64;
     let mut assignment = TopicPartitionList::new();
     let mut ends = Vec::with_capacity(partitions);
     for partition in 0..partitions as i32 {
@@ -207,7 +211,7 @@ async fn read(brokers: String, topic: Topic, slot: Slot) {
     let ends = loop {
         let asking = Arc::clone(&consumer);
         // The metadata and offset calls block their thread.
-        match tokio::task::spawn_blocking(move || assign_at_end(&asking, name)).await {
+        match tokio::task::spawn_blocking(move || assign_at_end(&asking, name, RECENT_RECORDS)).await {
             Ok(Ok(ends)) => break ends,
             Ok(Err(error)) => eprintln!("Topic feed for {name} is waiting: {error}"),
             Err(error) => eprintln!("Topic feed for {name} is waiting: {error}"),
