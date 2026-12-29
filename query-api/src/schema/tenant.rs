@@ -2,7 +2,7 @@ use async_graphql::{Context, Object};
 use serde::Deserialize;
 use std::sync::Arc;
 
-use crate::db::pinot::{parse_jsonl, sanitize_input, sanitize_timestamp, PinotQuerier};
+use crate::db::flaredb_query::{parse_jsonl, sanitize_input, sanitize_timestamp, FlareDBQuerier};
 use crate::schema::aggregation::{
     Dimension, EventTypeSummary, GroupCount, Metric, SortOrder, UserSort,
 };
@@ -45,7 +45,7 @@ impl Tenant {
         #[graphql(default_with = "UserSort::LastSeen")] sort: UserSort,
         #[graphql(default_with = "SortOrder::Desc")] order: SortOrder,
     ) -> async_graphql::Result<UserConnection> {
-        let pinot = ctx.data::<Arc<dyn PinotQuerier>>()?;
+        let querier = ctx.data::<Arc<dyn FlareDBQuerier>>()?;
         let safe_tenant = sanitize_input(&self.id).map_err(async_graphql::Error::new)?;
         let limit = limit.clamp(1, 200) as u32;
         let offset = offset.max(0) as u32;
@@ -76,7 +76,7 @@ impl Tenant {
         );
 
         let (data_result, count_result) =
-            tokio::try_join!(pinot.query_with_stats(&data_sql), pinot.query_with_stats(&count_sql))
+            tokio::try_join!(querier.query_with_stats(&data_sql), querier.query_with_stats(&count_sql))
                 .map_err(async_graphql::Error::new)?;
 
         if let Ok(collector) = ctx.data::<Arc<QueryStatsCollector>>() {
@@ -106,7 +106,7 @@ impl Tenant {
         from: Option<String>,
         to: Option<String>,
     ) -> async_graphql::Result<Vec<Event>> {
-        let pinot = ctx.data::<Arc<dyn PinotQuerier>>()?;
+        let querier = ctx.data::<Arc<dyn FlareDBQuerier>>()?;
         let safe_tenant = sanitize_input(&self.id).map_err(async_graphql::Error::new)?;
         let limit = limit.clamp(1, 1000) as u32;
 
@@ -137,7 +137,7 @@ impl Tenant {
             conditions.join(" AND ")
         );
 
-        let result = pinot.query_with_stats(&sql).await.map_err(async_graphql::Error::new)?;
+        let result = querier.query_with_stats(&sql).await.map_err(async_graphql::Error::new)?;
         if let Ok(collector) = ctx.data::<Arc<QueryStatsCollector>>() {
             collector.push(&result);
         }
@@ -145,7 +145,7 @@ impl Tenant {
     }
 
     async fn summary(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<EventTypeSummary>> {
-        let pinot = ctx.data::<Arc<dyn PinotQuerier>>()?;
+        let querier = ctx.data::<Arc<dyn FlareDBQuerier>>()?;
         let safe_tenant = sanitize_input(&self.id).map_err(async_graphql::Error::new)?;
 
         let sql = format!(
@@ -155,7 +155,7 @@ impl Tenant {
              GROUP BY event_type ORDER BY total_events DESC"
         );
 
-        let result = pinot.query_with_stats(&sql).await.map_err(async_graphql::Error::new)?;
+        let result = querier.query_with_stats(&sql).await.map_err(async_graphql::Error::new)?;
         if let Ok(collector) = ctx.data::<Arc<QueryStatsCollector>>() {
             collector.push(&result);
         }
@@ -168,7 +168,7 @@ impl Tenant {
         group_by: Dimension,
         #[graphql(default_with = "Metric::Count")] metric: Metric,
     ) -> async_graphql::Result<Vec<GroupCount>> {
-        let pinot = ctx.data::<Arc<dyn PinotQuerier>>()?;
+        let querier = ctx.data::<Arc<dyn FlareDBQuerier>>()?;
         let safe_tenant = sanitize_input(&self.id).map_err(async_graphql::Error::new)?;
         let column = group_by.to_column();
         let metric_sql = metric.to_sql();
@@ -180,7 +180,7 @@ impl Tenant {
              GROUP BY key ORDER BY count DESC LIMIT 100"
         );
 
-        let result = pinot.query_with_stats(&sql).await.map_err(async_graphql::Error::new)?;
+        let result = querier.query_with_stats(&sql).await.map_err(async_graphql::Error::new)?;
         if let Ok(collector) = ctx.data::<Arc<QueryStatsCollector>>() {
             collector.push(&result);
         }

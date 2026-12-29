@@ -11,7 +11,7 @@ use async_graphql::{Context, EmptyMutation, MergedObject, Object, Schema};
 use serde::Deserialize;
 use std::sync::Arc;
 
-use crate::db::pinot::{parse_jsonl, sanitize_input, PinotQuerier};
+use crate::db::flaredb_query::{parse_jsonl, sanitize_input, FlareDBQuerier};
 use crate::db::LiveProfileProvider;
 use crate::schema::event::Event;
 use crate::schema::live_profile::LiveProfile;
@@ -32,7 +32,7 @@ pub struct TenantQuery;
 #[Object]
 impl TenantQuery {
     async fn tenants(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<Tenant>> {
-        let pinot = ctx.data::<Arc<dyn PinotQuerier>>()?;
+        let querier = ctx.data::<Arc<dyn FlareDBQuerier>>()?;
 
         let events_sql = "SELECT tenant_id, COUNT(*) as total_events \
                           FROM events GROUP BY tenant_id ORDER BY total_events DESC";
@@ -40,8 +40,8 @@ impl TenantQuery {
                          FROM profiles GROUP BY tenant_id";
 
         let (events_result, users_result) = tokio::try_join!(
-            pinot.query_with_stats(events_sql),
-            pinot.query_with_stats(users_sql),
+            querier.query_with_stats(events_sql),
+            querier.query_with_stats(users_sql),
         ).map_err(async_graphql::Error::new)?;
 
         if let Ok(collector) = ctx.data::<Arc<QueryStatsCollector>>() {
@@ -75,7 +75,7 @@ impl TenantQuery {
     }
 
     async fn tenant(&self, ctx: &Context<'_>, id: String) -> async_graphql::Result<Option<Tenant>> {
-        let pinot = ctx.data::<Arc<dyn PinotQuerier>>()?;
+        let querier = ctx.data::<Arc<dyn FlareDBQuerier>>()?;
         let safe_id = sanitize_input(&id).map_err(async_graphql::Error::new)?;
 
         let events_sql = format!(
@@ -88,8 +88,8 @@ impl TenantQuery {
         );
 
         let (events_result, users_result) = tokio::try_join!(
-            pinot.query_with_stats(&events_sql),
-            pinot.query_with_stats(&users_sql),
+            querier.query_with_stats(&events_sql),
+            querier.query_with_stats(&users_sql),
         ).map_err(async_graphql::Error::new)?;
 
         if let Ok(collector) = ctx.data::<Arc<QueryStatsCollector>>() {
@@ -132,7 +132,7 @@ impl GlobalQuery {
         #[graphql(default = 25)] limit: i32,
         #[graphql(default = 0)] offset: i32,
     ) -> async_graphql::Result<UserConnection> {
-        let pinot = ctx.data::<Arc<dyn PinotQuerier>>()?;
+        let querier = ctx.data::<Arc<dyn FlareDBQuerier>>()?;
         let limit = limit.clamp(1, 200) as u32;
         let offset = offset.max(0) as u32;
 
@@ -158,7 +158,7 @@ impl GlobalQuery {
         let count_sql = "SELECT COUNT(*) AS total FROM profiles WHERE first_seen IS NOT NULL";
 
         let (data_result, count_result) =
-            tokio::try_join!(pinot.query_with_stats(&data_sql), pinot.query_with_stats(count_sql))
+            tokio::try_join!(querier.query_with_stats(&data_sql), querier.query_with_stats(count_sql))
                 .map_err(async_graphql::Error::new)?;
 
         if let Ok(collector) = ctx.data::<Arc<QueryStatsCollector>>() {
@@ -186,7 +186,7 @@ impl GlobalQuery {
         event_type: Option<String>,
         device_type: Option<String>,
     ) -> async_graphql::Result<Vec<Event>> {
-        let pinot = ctx.data::<Arc<dyn PinotQuerier>>()?;
+        let querier = ctx.data::<Arc<dyn FlareDBQuerier>>()?;
         let limit = limit.clamp(1, 1000) as u32;
 
         let mut conditions = Vec::new();
@@ -218,7 +218,7 @@ impl GlobalQuery {
              ORDER BY event_time DESC LIMIT {limit}"
         );
 
-        let result = pinot.query_with_stats(&sql).await.map_err(async_graphql::Error::new)?;
+        let result = querier.query_with_stats(&sql).await.map_err(async_graphql::Error::new)?;
         if let Ok(collector) = ctx.data::<Arc<QueryStatsCollector>>() {
             collector.push(&result);
         }
@@ -232,7 +232,7 @@ impl GlobalQuery {
         event_id: String,
         event_date_hint: Option<String>,
     ) -> async_graphql::Result<Option<Event>> {
-        let pinot = ctx.data::<Arc<dyn PinotQuerier>>()?;
+        let querier = ctx.data::<Arc<dyn FlareDBQuerier>>()?;
         let safe_tenant = sanitize_input(&tenant_id).map_err(async_graphql::Error::new)?;
         let safe_id = sanitize_input(&event_id).map_err(async_graphql::Error::new)?;
 
@@ -250,7 +250,7 @@ impl GlobalQuery {
              LIMIT 1"
         );
 
-        let result = pinot.query_with_stats(&sql).await.map_err(async_graphql::Error::new)?;
+        let result = querier.query_with_stats(&sql).await.map_err(async_graphql::Error::new)?;
         if let Ok(collector) = ctx.data::<Arc<QueryStatsCollector>>() {
             collector.push(&result);
         }

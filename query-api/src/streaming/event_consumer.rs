@@ -6,7 +6,6 @@ use futures_util::StreamExt;
 use super::types::LiveEventMessage;
 
 const FLUSH_INTERVAL_MS: u64 = 100;
-const MAX_EVENTS_PER_FLUSH: usize = 5;
 
 pub async fn run(
     sender: broadcast::Sender<LiveEventMessage>,
@@ -14,6 +13,9 @@ pub async fn run(
     topic: &str,
 ) {
     eprintln!("Event stream consumer started on topic: {topic}");
+    let max_events_per_flush = crate::streaming::config::StreamConfig::from_env()
+        .expect("query API environment is validated at startup")
+        .max_events_per_flush;
 
     loop {
         let consumer = super::live_reader::when_subscribed(&sender, brokers, topic).await;
@@ -29,7 +31,7 @@ pub async fn run(
                 Ok(Some(Ok(msg))) => {
                     if let Some(payload) = msg.payload() {
                         if let Ok(event) = serde_json::from_slice::<LiveEventMessage>(payload) {
-                            if pending.len() < MAX_EVENTS_PER_FLUSH {
+                            if pending.len() < max_events_per_flush {
                                 pending.push_back(event);
                             }
                         }

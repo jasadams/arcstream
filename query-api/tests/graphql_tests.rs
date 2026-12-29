@@ -1,6 +1,6 @@
 use async_graphql::{EmptyMutation, Schema};
 use async_trait::async_trait;
-use query_api::db::pinot::{parse_jsonl, sanitize_input, sanitize_timestamp, PinotQuerier};
+use query_api::db::flaredb_query::{parse_jsonl, sanitize_input, sanitize_timestamp, FlareDBQuerier};
 use query_api::db::LiveProfileProvider;
 use query_api::schema::subscription::SubscriptionRoot;
 use query_api::schema::QueryRoot;
@@ -9,12 +9,12 @@ use serde::Deserialize;
 use std::sync::Arc;
 use tokio::sync::broadcast;
 
-struct TestPinot {
+struct TestQuerier {
     handler: Box<dyn Fn(&str) -> Result<String, String> + Send + Sync>,
 }
 
 #[async_trait]
-impl PinotQuerier for TestPinot {
+impl FlareDBQuerier for TestQuerier {
     async fn query(&self, sql: &str) -> Result<String, String> {
         (self.handler)(sql)
     }
@@ -36,11 +36,11 @@ impl LiveProfileProvider for TestProfileProvider {
 }
 
 fn build_schema(
-    pinot: impl Fn(&str) -> Result<String, String> + Send + Sync + 'static,
+    querier: impl Fn(&str) -> Result<String, String> + Send + Sync + 'static,
     profile_provider: impl Fn(&str, &str) -> Result<Option<String>, String> + Send + Sync + 'static,
 ) -> Schema<QueryRoot, EmptyMutation, SubscriptionRoot> {
-    let pinot: Arc<dyn PinotQuerier> = Arc::new(TestPinot {
-        handler: Box::new(pinot),
+    let querier: Arc<dyn FlareDBQuerier> = Arc::new(TestQuerier {
+        handler: Box::new(querier),
     });
     let profiles: Arc<dyn LiveProfileProvider> = Arc::new(TestProfileProvider {
         handler: Box::new(profile_provider),
@@ -48,7 +48,7 @@ fn build_schema(
     let (tx, _) = broadcast::channel::<ProfileUpdateMessage>(16);
 
     Schema::build(QueryRoot::default(), EmptyMutation, SubscriptionRoot)
-        .data(pinot)
+        .data(querier)
         .data(profiles)
         .data(tx)
         .limit_depth(5)
@@ -741,9 +741,9 @@ mod schema_tests {
     }
 
     #[tokio::test]
-    async fn pinot_error_propagates() {
+    async fn flaredb_error_propagates() {
         let schema = build_schema(
-            |_| Err("Pinot error: connection refused".into()),
+            |_| Err("FlareDB error: connection refused".into()),
             no_profile,
         );
 
@@ -855,7 +855,7 @@ mod schema_tests {
 
     #[tokio::test]
     async fn events_over_time_formats_epoch_millis_buckets() {
-        // Pinot may return epoch millis when substr transform runs after
+        // FlareDB may return epoch millis when substr transform runs after
         // TIMESTAMP type conversion. 1779804000000 = 2026-05-26 14:00 UTC.
         let schema = build_schema(
             |sql| {

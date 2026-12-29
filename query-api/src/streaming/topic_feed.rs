@@ -186,18 +186,18 @@ pub(super) fn assign_at_end(
 
 async fn read(brokers: String, topic: Topic, slot: Slot) {
     let name = topic.name();
-    let consumer: StreamConsumer = match ClientConfig::new()
+    let stream_config = crate::streaming::config::StreamConfig::from_env()
+        .expect("query API environment is validated at startup");
+    let mut kafka = ClientConfig::new();
+    kafka
         .set("bootstrap.servers", &brokers)
         // Required by the client; the group is never joined and nothing is committed.
         .set("group.id", "query-api-topic-feed")
         .set("enable.auto.commit", "false")
         .set("auto.offset.reset", "latest")
-        .set("allow.auto.create.topics", "false")
-        .set("fetch.wait.max.ms", "200")
-        .set("queued.max.messages.kbytes", "4096")
-        .set("fetch.message.max.bytes", "524288")
-        .create()
-    {
+        .set("allow.auto.create.topics", "false");
+    stream_config.apply_topic_feed(&mut kafka);
+    let consumer: StreamConsumer = match kafka.create() {
         Ok(consumer) => consumer,
         Err(error) => {
             eprintln!("Topic feed for {name} could not start: {error}");

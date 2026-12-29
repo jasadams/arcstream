@@ -3,7 +3,7 @@ use chrono::{DurationRound, NaiveDate, Utc};
 use serde::Deserialize;
 use std::sync::Arc;
 
-use crate::db::pinot::{parse_jsonl, PinotQuerier};
+use crate::db::flaredb_query::{parse_jsonl, FlareDBQuerier};
 use crate::schema::query_stats::QueryStatsCollector;
 
 #[derive(Enum, Copy, Clone, Eq, PartialEq)]
@@ -139,13 +139,13 @@ pub struct StatsQuery;
 #[Object]
 impl StatsQuery {
     async fn dashboard_stats(&self, ctx: &Context<'_>) -> async_graphql::Result<DashboardStats> {
-        let pinot = ctx.data::<Arc<dyn PinotQuerier>>()?;
+        let querier = ctx.data::<Arc<dyn FlareDBQuerier>>()?;
 
         let users_sql = "SELECT COUNT(*) AS total_users FROM profiles";
         let events_sql = "SELECT COUNT(*) AS total_events FROM events";
         let (users_result, events_result) = tokio::try_join!(
-            pinot.query_with_stats(users_sql),
-            pinot.query_with_stats(events_sql),
+            querier.query_with_stats(users_sql),
+            querier.query_with_stats(events_sql),
         )
         .map_err(async_graphql::Error::new)?;
 
@@ -177,7 +177,7 @@ impl StatsQuery {
         ctx: &Context<'_>,
         range: TimeRange,
     ) -> async_graphql::Result<AnalyticsSummary> {
-        let pinot = ctx.data::<Arc<dyn PinotQuerier>>()?;
+        let querier = ctx.data::<Arc<dyn FlareDBQuerier>>()?;
         let ef = range.events_filter();
         let sf = range.sessions_filter();
 
@@ -196,10 +196,10 @@ impl StatsQuery {
         );
 
         let (users_result, sessions_result, events_result, avg_duration_result) = tokio::try_join!(
-            pinot.query_with_stats(&users_sql),
-            pinot.query_with_stats(&sessions_sql),
-            pinot.query_with_stats(&events_sql),
-            pinot.query_with_stats(&avg_duration_sql),
+            querier.query_with_stats(&users_sql),
+            querier.query_with_stats(&sessions_sql),
+            querier.query_with_stats(&events_sql),
+            querier.query_with_stats(&avg_duration_sql),
         )
         .map_err(async_graphql::Error::new)?;
 
@@ -256,7 +256,7 @@ impl StatsQuery {
         ctx: &Context<'_>,
         range: TimeRange,
     ) -> async_graphql::Result<Vec<GroupedTimeSeriesPoint>> {
-        let pinot = ctx.data::<Arc<dyn PinotQuerier>>()?;
+        let querier = ctx.data::<Arc<dyn FlareDBQuerier>>()?;
         let filter = range.events_filter();
         let granularity = range.bucket_granularity();
         let time_col = range.events_time_column();
@@ -273,7 +273,7 @@ impl StatsQuery {
              LIMIT {limit}"
         );
 
-        let result = pinot.query_with_stats(&sql).await.map_err(async_graphql::Error::new)?;
+        let result = querier.query_with_stats(&sql).await.map_err(async_graphql::Error::new)?;
         if let Ok(collector) = ctx.data::<Arc<QueryStatsCollector>>() {
             collector.push(&result);
         }
@@ -306,7 +306,7 @@ impl StatsQuery {
         ctx: &Context<'_>,
         range: TimeRange,
     ) -> async_graphql::Result<Vec<TimeSeriesPoint>> {
-        let pinot = ctx.data::<Arc<dyn PinotQuerier>>()?;
+        let querier = ctx.data::<Arc<dyn FlareDBQuerier>>()?;
         let filter = range.events_filter();
         let granularity = range.bucket_granularity();
         let time_col = range.events_time_column();
@@ -322,7 +322,7 @@ impl StatsQuery {
              LIMIT {limit}"
         );
 
-        let result = pinot.query_with_stats(&sql).await.map_err(async_graphql::Error::new)?;
+        let result = querier.query_with_stats(&sql).await.map_err(async_graphql::Error::new)?;
         if let Ok(collector) = ctx.data::<Arc<QueryStatsCollector>>() {
             collector.push(&result);
         }
@@ -353,7 +353,7 @@ impl StatsQuery {
         ctx: &Context<'_>,
         range: TimeRange,
     ) -> async_graphql::Result<Vec<TimeSeriesPoint>> {
-        let pinot = ctx.data::<Arc<dyn PinotQuerier>>()?;
+        let querier = ctx.data::<Arc<dyn FlareDBQuerier>>()?;
         let filter = range.sessions_filter();
         let granularity = range.bucket_granularity();
         let time_col = range.sessions_time_column();
@@ -369,7 +369,7 @@ impl StatsQuery {
              LIMIT {limit}"
         );
 
-        let result = pinot.query_with_stats(&sql).await.map_err(async_graphql::Error::new)?;
+        let result = querier.query_with_stats(&sql).await.map_err(async_graphql::Error::new)?;
         if let Ok(collector) = ctx.data::<Arc<QueryStatsCollector>>() {
             collector.push(&result);
         }
@@ -400,7 +400,7 @@ impl StatsQuery {
         ctx: &Context<'_>,
         range: TimeRange,
     ) -> async_graphql::Result<Vec<TimeSeriesPoint>> {
-        let pinot = ctx.data::<Arc<dyn PinotQuerier>>()?;
+        let querier = ctx.data::<Arc<dyn FlareDBQuerier>>()?;
         let filter = range.sessions_filter();
         let granularity = range.bucket_granularity();
         let time_col = range.sessions_time_column();
@@ -416,7 +416,7 @@ impl StatsQuery {
              LIMIT {limit}"
         );
 
-        let result = pinot.query_with_stats(&sql).await.map_err(async_graphql::Error::new)?;
+        let result = querier.query_with_stats(&sql).await.map_err(async_graphql::Error::new)?;
         if let Ok(collector) = ctx.data::<Arc<QueryStatsCollector>>() {
             collector.push(&result);
         }
@@ -447,7 +447,7 @@ impl StatsQuery {
         ctx: &Context<'_>,
         range: TimeRange,
     ) -> async_graphql::Result<Vec<BreakdownRow>> {
-        let pinot = ctx.data::<Arc<dyn PinotQuerier>>()?;
+        let querier = ctx.data::<Arc<dyn FlareDBQuerier>>()?;
         let filter = range.events_filter();
 
         let sql = format!(
@@ -459,7 +459,7 @@ impl StatsQuery {
              LIMIT 10"
         );
 
-        let result = pinot.query_with_stats(&sql).await.map_err(async_graphql::Error::new)?;
+        let result = querier.query_with_stats(&sql).await.map_err(async_graphql::Error::new)?;
         if let Ok(collector) = ctx.data::<Arc<QueryStatsCollector>>() {
             collector.push(&result);
         }
@@ -471,7 +471,7 @@ impl StatsQuery {
         ctx: &Context<'_>,
         range: TimeRange,
     ) -> async_graphql::Result<Vec<BreakdownRow>> {
-        let pinot = ctx.data::<Arc<dyn PinotQuerier>>()?;
+        let querier = ctx.data::<Arc<dyn FlareDBQuerier>>()?;
         let filter = range.events_filter();
 
         let sql = format!(
@@ -482,7 +482,7 @@ impl StatsQuery {
              ORDER BY value DESC"
         );
 
-        let result = pinot.query_with_stats(&sql).await.map_err(async_graphql::Error::new)?;
+        let result = querier.query_with_stats(&sql).await.map_err(async_graphql::Error::new)?;
         if let Ok(collector) = ctx.data::<Arc<QueryStatsCollector>>() {
             collector.push(&result);
         }
@@ -494,7 +494,7 @@ impl StatsQuery {
         ctx: &Context<'_>,
         range: TimeRange,
     ) -> async_graphql::Result<Vec<BreakdownRow>> {
-        let pinot = ctx.data::<Arc<dyn PinotQuerier>>()?;
+        let querier = ctx.data::<Arc<dyn FlareDBQuerier>>()?;
         let filter = range.events_filter();
 
         let sql = format!(
@@ -506,7 +506,7 @@ impl StatsQuery {
              LIMIT 10"
         );
 
-        let result = pinot.query_with_stats(&sql).await.map_err(async_graphql::Error::new)?;
+        let result = querier.query_with_stats(&sql).await.map_err(async_graphql::Error::new)?;
         if let Ok(collector) = ctx.data::<Arc<QueryStatsCollector>>() {
             collector.push(&result);
         }
@@ -518,7 +518,7 @@ impl StatsQuery {
         ctx: &Context<'_>,
         range: TimeRange,
     ) -> async_graphql::Result<Vec<BreakdownRow>> {
-        let pinot = ctx.data::<Arc<dyn PinotQuerier>>()?;
+        let querier = ctx.data::<Arc<dyn FlareDBQuerier>>()?;
         let filter = range.events_filter();
 
         let sql = format!(
@@ -530,7 +530,7 @@ impl StatsQuery {
              LIMIT 10"
         );
 
-        let result = pinot.query_with_stats(&sql).await.map_err(async_graphql::Error::new)?;
+        let result = querier.query_with_stats(&sql).await.map_err(async_graphql::Error::new)?;
         if let Ok(collector) = ctx.data::<Arc<QueryStatsCollector>>() {
             collector.push(&result);
         }

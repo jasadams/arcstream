@@ -20,9 +20,15 @@ pub(crate) fn unique_events(events: Vec<EventRow>) -> Vec<EventRow> {
         .collect()
 }
 
+/// A row of the table: its event id, the event, and whether it is still sliding in.
+///
+/// The flag is reference counted, so a row that leaves the table takes its state with
+/// it. The page runs for as long as it is open, so nothing may be kept per past event.
+pub(crate) type EventEntry = (String, EventRow, ArcRwSignal<bool>);
+
 /// Adds the stored events the page asked for to the table, newest first. Events that
 /// arrived live while they were on their way keep their rows.
-fn merge_history(rows: &mut Vec<EventEntry>, history: Vec<EventRow>) {
+pub(crate) fn merge_history(rows: &mut Vec<EventEntry>, history: Vec<EventRow>) {
     let shown: std::collections::HashSet<String> = rows.iter().map(|(id, _, _)| id.clone()).collect();
     rows.extend(
         unique_events(history)
@@ -55,12 +61,6 @@ pub fn event_type_class(et: &str) -> &'static str {
         _ => "badge-default",
     }
 }
-
-/// A row of the table: its event id, the event, and whether it is still sliding in.
-///
-/// The flag is reference counted, so a row that leaves the table takes its state with
-/// it. The page runs for as long as it is open, so nothing may be kept per past event.
-type EventEntry = (String, EventRow, ArcRwSignal<bool>);
 
 #[component]
 pub fn EventListPage() -> impl IntoView {

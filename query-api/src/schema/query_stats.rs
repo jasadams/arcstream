@@ -1,6 +1,6 @@
 use std::sync::Mutex;
 
-use crate::db::pinot::QueryResult;
+use crate::db::flaredb_query::QueryResult;
 
 #[derive(serde::Serialize)]
 pub struct QueryStatEntry {

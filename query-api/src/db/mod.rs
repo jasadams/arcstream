@@ -1,5 +1,5 @@
 pub mod flaredb;
-pub mod pinot;
+pub mod flaredb_query;
 
 use async_trait::async_trait;
 
