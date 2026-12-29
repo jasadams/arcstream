@@ -39,7 +39,7 @@ after changing a job's SQL.
 
 ### Query API environment
 
-The query API is configured with environment variables (the Compose file sets the first three):
+The query API is configured with environment variables (the Compose file sets `FLAREDB_URL`, `KAFKA_BROKERS` and `ENABLE_PLAYGROUND`):
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -69,9 +69,9 @@ restarts the profile job, then the identity and unified jobs, then the sessions 
 `koral/subscription-check.mjs`, stops the producer and waits `DRAIN` seconds (default 120).
 
 `subscription-check.mjs` (Node 22 or newer) subscribes to the query API's `profileUpdates` and `liveEvents` over
-`graphql-transport-ws` at `ws://localhost:8080/graphql/ws` and succeeds when both have delivered; it needs the producer running.
+`graphql-transport-ws` at `ws://localhost:3000/graphql/ws` and succeeds when both have delivered; it needs the producer running.
 
-`verify.py` (`KORAL_IMAGE` and `FLAREDB_URL` name the Koral image and FlareDB) checks:
+`verify.py` (`KORAL_IMAGE` names the Koral image and defaults to the one in `deploy/.env`; `FLAREDB_URL` defaults to `http://localhost:8099`, which Compose publishes on localhost) checks:
 
 1. Every raw event's `event_id` is in unified-events and every unified event has a raw event.
 2. The last profile per user in profile-updates equals the last profile of a fresh,

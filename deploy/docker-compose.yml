@@ -38,6 +38,8 @@ services:
       - /config
       - --brokers
       - kascada:9092
+    ports:
+      - "127.0.0.1:8099:8099"
     volumes:
       - ./koral/flaredb-tables:/config:ro
       - flaredb-data:/data
