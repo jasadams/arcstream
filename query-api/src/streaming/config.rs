@@ -18,15 +18,29 @@ pub(crate) struct StreamConfig {
     pub(crate) max_events_per_flush: usize,
 }
 
-fn optional_positive(name: &str, raw: Option<String>) -> Result<Option<u64>, String> {
+const FETCH_WAIT_MAX_MS: std::ops::RangeInclusive<u64> = 1..=60_000;
+const FETCH_MIN_BYTES: std::ops::RangeInclusive<u64> = 1..=16_777_216;
+const FETCH_MESSAGE_MAX_BYTES: std::ops::RangeInclusive<u64> = 1..=104_857_600;
+const QUEUED_MAX_MESSAGES_KBYTES: std::ops::RangeInclusive<u64> = 1..=1_048_576;
+const MAX_EVENTS_PER_FLUSH: std::ops::RangeInclusive<u64> = 1..=1_000;
+
+fn optional_bounded(
+    name: &str,
+    raw: Option<String>,
+    range: std::ops::RangeInclusive<u64>,
+) -> Result<Option<u64>, String> {
     match raw {
         None => Ok(None),
         Some(value) => {
             let parsed: u64 = value
                 .parse()
-                .map_err(|_| format!("{name} must be a positive whole number, got {value:?}"))?;
-            if parsed == 0 {
-                return Err(format!("{name} must be greater than 0"));
+                .map_err(|_| format!("{name} must be a whole number, got {value:?}"))?;
+            if !range.contains(&parsed) {
+                return Err(format!(
+                    "{name} must be between {} and {}, got {parsed}",
+                    range.start(),
+                    range.end()
+                ));
             }
             Ok(Some(parsed))
         }
@@ -39,27 +53,32 @@ impl StreamConfig {
     }
 
     fn from_lookup(mut lookup: impl FnMut(&str) -> Option<String>) -> Result<Self, String> {
-        let fetch_wait = optional_positive(
+        let fetch_wait = optional_bounded(
             "KAFKA_FETCH_WAIT_MAX_MS",
             lookup("KAFKA_FETCH_WAIT_MAX_MS"),
+            FETCH_WAIT_MAX_MS,
         )?;
-        let fetch_min = optional_positive(
+        let fetch_min = optional_bounded(
             "KAFKA_FETCH_MIN_BYTES",
             lookup("KAFKA_FETCH_MIN_BYTES"),
+            FETCH_MIN_BYTES,
         )?;
-        let fetch_message = optional_positive(
+        let fetch_message = optional_bounded(
             "KAFKA_FETCH_MESSAGE_MAX_BYTES",
             lookup("KAFKA_FETCH_MESSAGE_MAX_BYTES"),
+            FETCH_MESSAGE_MAX_BYTES,
         )?
         .unwrap_or(524_288);
-        let queued = optional_positive(
+        let queued = optional_bounded(
             "KAFKA_QUEUED_MAX_MESSAGES_KBYTES",
             lookup("KAFKA_QUEUED_MAX_MESSAGES_KBYTES"),
+            QUEUED_MAX_MESSAGES_KBYTES,
         )?
         .unwrap_or(4_096);
-        let max_events = optional_positive(
+        let max_events = optional_bounded(
             "KAFKA_MAX_EVENTS_PER_FLUSH",
             lookup("KAFKA_MAX_EVENTS_PER_FLUSH"),
+            MAX_EVENTS_PER_FLUSH,
         )?
         .unwrap_or(5);
         let max_events_per_flush = usize::try_from(max_events)
@@ -171,13 +190,23 @@ mod tests {
 
     #[test]
     fn invalid_values_are_rejected() {
-        assert!(StreamConfig::from_lookup(|name| {
-            (name == "KAFKA_FETCH_WAIT_MAX_MS").then(|| "zero".into())
+        for (name, value) in [
+            ("KAFKA_FETCH_WAIT_MAX_MS", "0"),
+            ("KAFKA_FETCH_WAIT_MAX_MS", "60001"),
+            ("KAFKA_FETCH_MIN_BYTES", "16777217"),
+            ("KAFKA_FETCH_MESSAGE_MAX_BYTES", "104857601"),
+            ("KAFKA_QUEUED_MAX_MESSAGES_KBYTES", "1048577"),
+            ("KAFKA_MAX_EVENTS_PER_FLUSH", "0"),
+            ("KAFKA_MAX_EVENTS_PER_FLUSH", "1001"),
+        ] {
+            let error = StreamConfig::from_lookup(|key| (key == name).then(|| value.into()))
+                .expect_err(name);
+            assert!(error.contains("must be between"), "{error}");
+        }
+        let error = StreamConfig::from_lookup(|key| {
+            (key == "KAFKA_FETCH_WAIT_MAX_MS").then(|| "wait".into())
         })
-        .is_err());
-        assert!(StreamConfig::from_lookup(|name| {
-            (name == "KAFKA_MAX_EVENTS_PER_FLUSH").then(|| "0".into())
-        })
-        .is_err());
+        .expect_err("non-number");
+        assert!(error.contains("whole number"), "{error}");
     }
 }

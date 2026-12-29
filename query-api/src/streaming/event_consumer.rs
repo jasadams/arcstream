@@ -13,12 +13,18 @@ pub async fn run(
     topic: &str,
 ) {
     eprintln!("Event stream consumer started on topic: {topic}");
-    let max_events_per_flush = crate::streaming::config::StreamConfig::from_env()
-        .expect("query API environment is validated at startup")
-        .max_events_per_flush;
+    let stream_config = match crate::streaming::config::StreamConfig::from_env() {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("Invalid query API configuration: {error}");
+            return;
+        }
+    };
+    let max_events_per_flush = stream_config.max_events_per_flush;
 
     loop {
-        let consumer = super::live_reader::when_subscribed(&sender, brokers, topic).await;
+        let consumer =
+            super::live_reader::when_subscribed(&sender, brokers, topic, &stream_config).await;
         let mut stream = consumer.stream();
         let mut pending: VecDeque<LiveEventMessage> = VecDeque::new();
         let mut last_flush = tokio::time::Instant::now();

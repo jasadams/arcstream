@@ -49,11 +49,13 @@ The query API is configured with environment variables (the Compose file sets `F
 | `ENABLE_PLAYGROUND` | `false` | Serve `/graphql/playground` when `1`/`true` |
 | `KAFKA_EVENTS_TOPIC` | `unified-events` | Live-events topic |
 | `KAFKA_PROFILES_TOPIC` | `profile-updates` | Live-profile-updates topic |
-| `KAFKA_FETCH_WAIT_MAX_MS` | `500` (live updates), `200` (topic feed) | Kafka `fetch.wait.max.ms` |
-| `KAFKA_FETCH_MIN_BYTES` | `1024` (live updates), `1` (topic feed) | Kafka `fetch.min.bytes` |
-| `KAFKA_FETCH_MESSAGE_MAX_BYTES` | `524288` | Kafka `fetch.message.max.bytes` |
-| `KAFKA_QUEUED_MAX_MESSAGES_KBYTES` | `4096` | Kafka `queued.max.messages.kbytes` read-ahead |
-| `KAFKA_MAX_EVENTS_PER_FLUSH` | `5` | Maximum live events held per flush |
+| `KAFKA_FETCH_WAIT_MAX_MS` | `500` (live updates), `200` (topic feed) | Kafka `fetch.wait.max.ms` (1-60000) |
+| `KAFKA_FETCH_MIN_BYTES` | `1024` (live updates), `1` (topic feed) | Kafka `fetch.min.bytes` (1-16777216) |
+| `KAFKA_FETCH_MESSAGE_MAX_BYTES` | `524288` | Kafka `fetch.message.max.bytes` (1-104857600) |
+| `KAFKA_QUEUED_MAX_MESSAGES_KBYTES` | `4096` | Kafka `queued.max.messages.kbytes` read-ahead (1-1048576) |
+| `KAFKA_MAX_EVENTS_PER_FLUSH` | `5` | Maximum live events held per flush (1-1000) |
+
+Out-of-range values are refused at start-up with a clear error message.
 
 ## Crash test
 

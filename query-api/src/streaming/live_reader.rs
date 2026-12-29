@@ -20,13 +20,12 @@ pub(super) async fn when_subscribed<T>(
     sender: &broadcast::Sender<T>,
     brokers: &str,
     topic: &str,
+    stream_config: &super::config::StreamConfig,
 ) -> StreamConsumer {
     loop {
         while sender.receiver_count() == 0 {
             tokio::time::sleep(SUBSCRIBER_CHECK).await;
         }
-        let stream_config = crate::streaming::config::StreamConfig::from_env()
-            .expect("query API environment is validated at startup");
         let mut kafka = ClientConfig::new();
         kafka
             .set("bootstrap.servers", brokers)

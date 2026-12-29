@@ -186,8 +186,14 @@ pub(super) fn assign_at_end(
 
 async fn read(brokers: String, topic: Topic, slot: Slot) {
     let name = topic.name();
-    let stream_config = crate::streaming::config::StreamConfig::from_env()
-        .expect("query API environment is validated at startup");
+    let stream_config = match crate::streaming::config::StreamConfig::from_env() {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("Topic feed for {name} could not start: invalid configuration: {error}");
+            *slot.lock().expect("no panic while the feed is locked") = None;
+            return;
+        }
+    };
     let mut kafka = ClientConfig::new();
     kafka
         .set("bootstrap.servers", &brokers)
