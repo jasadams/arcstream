@@ -36,6 +36,20 @@ fn same_profile(tenant: &str, canonical: &str, incoming_tenant: &str, incoming_c
     tenant == incoming_tenant && canonical == incoming_canonical
 }
 
+/// The profile shown for the current route: latest live update if it belongs
+/// here, otherwise the fetched profile only if it belongs here too.
+fn profile_for_route(
+    live: Option<LiveProfile>,
+    fetched: Option<LiveProfile>,
+    tenant: &str,
+    canonical: &str,
+) -> Option<LiveProfile> {
+    live.filter(|p| same_profile(tenant, canonical, &p.tenant_id, &p.canonical_id))
+        .or_else(|| {
+            fetched.filter(|p| same_profile(tenant, canonical, &p.tenant_id, &p.canonical_id))
+        })
+}
+
 fn format_completed_duration(value: Option<f64>) -> String {
     value
         .map(|seconds| format!("{seconds}s"))
@@ -78,8 +92,19 @@ pub fn UserDetailPage() -> impl IntoView {
         let (live_events, set_live_events) = signal(Vec::<TimelineEntry>::new());
 
         Effect::new(move || {
+            let tenant = tenant_id();
+            let canonical = canonical_id();
+            set_live_profile.update(|current| {
+                if current.as_ref().is_some_and(|p| {
+                    !same_profile(&tenant, &canonical, &p.tenant_id, &p.canonical_id)
+                }) {
+                    *current = None;
+                }
+            });
             if let Some(Ok(Some(p))) = profile.get() {
-                set_live_profile.set(Some(p));
+                if same_profile(&tenant, &canonical, &p.tenant_id, &p.canonical_id) {
+                    set_live_profile.set(Some(p));
+                }
             }
         });
 
@@ -173,8 +198,14 @@ pub fn UserDetailPage() -> impl IntoView {
     let feature_uses = RwSignal::new(0u64);
 
     let profile_data = Memo::new(move |_| {
-        live_profile.get()
-            .or_else(|| profile.get().and_then(|r| r.ok()).flatten())
+        let tenant = tenant_id();
+        let canonical = canonical_id();
+        profile_for_route(
+            live_profile.get(),
+            profile.get().and_then(|r| r.ok()).flatten(),
+            &tenant,
+            &canonical,
+        )
     });
 
     Effect::new(move || {
@@ -186,6 +217,14 @@ pub fn UserDetailPage() -> impl IntoView {
             clicks.set(p.clicks);
             logins.set(p.logins);
             feature_uses.set(p.feature_uses);
+        } else {
+            total_events.set(0);
+            events_7d.set(0);
+            avg_session.set(None);
+            page_views.set(0);
+            clicks.set(0);
+            logins.set(0);
+            feature_uses.set(0);
         }
     });
 
@@ -432,8 +471,8 @@ fn TimelineItemView(
 #[cfg(test)]
 mod completed_duration_tests {
     use super::{
-        format_completed_duration, merge_timeline, same_profile, ArcRwSignal, EventRow,
-        TimelineEntry,
+        format_completed_duration, merge_timeline, profile_for_route, same_profile,
+        ArcRwSignal, EventRow, LiveProfile, TimelineEntry,
     };
     use leptos::prelude::GetUntracked;
 
@@ -463,6 +502,25 @@ mod completed_duration_tests {
 
     fn live(event: EventRow) -> TimelineEntry {
         (event.event_id.clone(), event, ArcRwSignal::new(true))
+    }
+
+    fn profile(tenant: &str, canonical: &str) -> LiveProfile {
+        serde_json::from_value(serde_json::json!({
+            "tenantId": tenant, "canonicalId": canonical, "totalEvents": 3
+        }))
+        .expect("profile")
+    }
+
+    #[test]
+    fn profile_for_route_drops_previous_profile_header() {
+        let old = profile("t", "old");
+        assert!(profile_for_route(Some(old.clone()), None, "t", "new").is_none());
+        assert!(profile_for_route(None, Some(old.clone()), "t", "new").is_none());
+        let current = profile("t", "new");
+        let shown = profile_for_route(Some(old), Some(current.clone()), "t", "new")
+            .expect("current profile");
+        assert_eq!(shown.canonical_id, "new");
+        assert_eq!(shown.total_events, 3);
     }
 
     #[test]
