@@ -882,26 +882,34 @@ mod schema_tests {
             };
             let schema = build_schema(
                 move |sql| {
+                    let limit = sql
+                        .rsplit("LIMIT ")
+                        .next()
+                        .and_then(|tail| tail.split_whitespace().next())
+                        .and_then(|value| value.parse::<usize>().ok())
+                        .unwrap_or(usize::MAX);
                     if sql.contains("event_type") {
-                        return Ok(buckets
-                            .iter()
-                            .enumerate()
-                            .map(|(i, b)| format!(
-                                r#"{{"time_bucket":"{b}","event_type":"page_view","value":{}}}"#,
-                                i + 1))
-                            .collect::<Vec<_>>()
-                            .join("\n"));
+                        let mut rows = Vec::new();
+                        for (i, b) in buckets.iter().enumerate() {
+                            for kind in 0..20 {
+                                rows.push(format!(
+                                    r#"{{"time_bucket":"{b}","event_type":"type{kind}","value":{}}}"#,
+                                    i + 1));
+                            }
+                        }
+                        rows.truncate(limit);
+                        return Ok(rows.join("\n"));
                     }
                     if sql.contains("DISTINCTCOUNTHLL") || sql.contains("COUNT(*) AS value")
                         || sql.contains("AVG(duration_sec)")
                     {
-                        return Ok(buckets
+                        let rows: Vec<String> = buckets
                             .iter()
                             .enumerate()
                             .map(|(i, b)| format!(
                                 r#"{{"time_bucket":"{b}","value":{}}}"#, i + 1))
-                            .collect::<Vec<_>>()
-                            .join("\n"));
+                            .collect();
+                        return Ok(rows.into_iter().take(limit).collect::<Vec<_>>().join("\n"));
                     }
                     Ok("".into())
                 },
