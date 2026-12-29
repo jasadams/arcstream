@@ -1021,8 +1021,8 @@ async fn main() {
         );
     }
 
-    // SIGTERM (docker compose stop) and Ctrl-C stop the loop at its next pass; the sends of the
-    // current pass finish first (each is awaited), then the final line is printed.
+    // SIGTERM (docker compose stop) and Ctrl-C stop the loop at its next pass; the bounded
+    // in-flight sends drain before the final line is printed.
     let shutdown = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     {
         let shutdown = shutdown.clone();
@@ -1322,55 +1322,36 @@ async fn main() {
             }
         }
 
-        // === 5. Send events to Kafka ===
+        // === 5. Send events to Kafka (bounded in-flight for both modes) ===
         let msg_timestamp = sim_now.timestamp_millis();
-        if args.backfill {
-            for (tenant_id, json) in &events_to_send {
-                loop {
-                    let record = FutureRecord::to(&args.topic)
-                        .key(tenant_id.as_str())
-                        .payload(json.as_str())
-                        .timestamp(msg_timestamp);
-                    match producer.send_result(record) {
-                        Ok(delivery) => {
-                            deliveries.push_back(delivery);
-                            break;
-                        }
-                        Err((rdkafka::error::KafkaError::MessageProduction(rdkafka::types::RDKafkaErrorCode::QueueFull), _)) => {
-                            tokio::time::sleep(Duration::from_millis(10)).await;
-                        }
-                        Err((err, _)) => {
-                            eprintln!("Kafka send error: {err}");
-                            tally.record(&Err(err));
-                            break;
-                        }
-                    }
-                }
-                total_events += 1;
-                events_since_last_report += 1;
-            }
-            // Delivery reports arrive about in order, so waiting for the oldest
-            // bounds how many events are unacknowledged.
-            while deliveries.len() > args.max_unacknowledged {
-                record_delivery(&mut tally, deliveries.pop_front()).await;
-            }
-        } else {
-            for (tenant_id, json) in &events_to_send {
+        for (tenant_id, json) in &events_to_send {
+            loop {
                 let record = FutureRecord::to(&args.topic)
                     .key(tenant_id.as_str())
                     .payload(json.as_str())
                     .timestamp(msg_timestamp);
-                let outcome = producer
-                    .send(record, Duration::from_secs(1))
-                    .await
-                    .map(|_| ());
-                if let Err((err, _)) = &outcome {
-                    eprintln!("Kafka send error: {err}");
+                match producer.send_result(record) {
+                    Ok(delivery) => {
+                        deliveries.push_back(delivery);
+                        break;
+                    }
+                    Err((rdkafka::error::KafkaError::MessageProduction(rdkafka::types::RDKafkaErrorCode::QueueFull), _)) => {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    Err((err, _)) => {
+                        eprintln!("Kafka send error: {err}");
+                        tally.record(&Err(err));
+                        break;
+                    }
                 }
-                tally.record(&outcome);
-                total_events += 1;
-                events_since_last_report += 1;
             }
+            total_events += 1;
+            events_since_last_report += 1;
+        }
+        // Delivery reports arrive about in order, so waiting for the oldest
+        // bounds how many events are unacknowledged.
+        while deliveries.len() > args.max_unacknowledged {
+            record_delivery(&mut tally, deliveries.pop_front()).await;
         }
 
         // === 6. Clean up ended sessions, schedule returns ===
@@ -1608,6 +1589,9 @@ async fn main() {
     if !args.backfill {
         if let Err(e) = producer.flush(Duration::from_secs(8)) {
             eprintln!("Flush error: {e}");
+        }
+        while !deliveries.is_empty() {
+            record_delivery(&mut tally, deliveries.pop_front()).await;
         }
         eprintln!("{}", tally.final_line());
     }
