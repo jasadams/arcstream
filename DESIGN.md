@@ -107,7 +107,9 @@ The share image (`dashboard/public/og-image.png`, 1200×630) shows the badge, th
 Both share one look: a full-width card with a dotted background, near-black boxes with grey borders, Satoshi labels with Geist Mono sublabels, grey pipes with an amber dashed flow and amber particles, and amber for the open item. Details open in a card with an amber top border directly below the diagram. Items are keyboard focusable; Enter or Space opens and closes.
 
 - **Overview:** a straight left-to-right line of six boxes: Event Producer, Kascada, Koral (tall, listing its jobs), FlareDB, Query API and Dashboard. No other boxes, arrows or labels. Scrolls sideways inside its card on phones.
-- **Detailed Pipeline:** the producer, every Kascada topic, every Koral job, FlareDB, the Query API and the dashboard. Left to right with long names broken at the hyphen; below 1000px, top to bottom.
+- **Detailed Pipeline:** the producer, every Kascada topic, every Koral job, FlareDB, the Query API and the dashboard. Left to right with long names broken at the hyphen; below 1000px the same diagram turned on its side.
+  - The producer to unified-events, then FlareDB, the Query API and the dashboard, form one straight centre line. Sessions and profiles branch off unified-events, mirrored either side of it, and rejoin FlareDB from above and below (left and right on phones). Merges branches off identity-capture below the line (right on phones).
+  - Connections run at right angles with rounded corners. Branches split from one shared point. No line crosses another or passes behind a box; the live-update lines run round the outside. The legend's last entry is "Live updates".
   - Topics are pills labelled "topic"; jobs are boxes labelled "job". The legend says which engine each belongs to. No colour coding.
   - A grey dashed link with particles is the Query API reading a topic itself for live updates.
   - Below 1000px details open as a bottom sheet (at most 70% of the screen height).

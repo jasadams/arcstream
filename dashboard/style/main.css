@@ -2057,3 +2057,9 @@ tbody.pl-roll-b { animation: pl-roll-b 350ms ease-out; }
 @media (max-width: 480px) {
     thead th, tbody td { padding: 8px 5px; }
 }
+
+/* Phones: the diagram needs the width. */
+@media (max-width: 599px) {
+    .about-section .pl-card { padding: 14px 6px; }
+    .pl-card .pl-legend { padding: 0 8px; }
+}

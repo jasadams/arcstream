@@ -7,7 +7,7 @@ mod sql;
 use leptos::prelude::*;
 #[cfg(feature = "hydrate")]
 pub use records::TopicRecord;
-use model::{Details, Item, HEIGHT, ITEMS, LINKS, NODE_HEIGHT, NODE_WIDTH, WIDTH};
+use model::{Details, Item, Layout, ITEMS, LINKS};
 
 const DEFS_SVG: &str = concat!(
     r#"<pattern id="arch-dots" width="24" height="24" patternUnits="userSpaceOnUse">"#,
@@ -53,20 +53,10 @@ pub fn particles_svg<'a>(paths: impl IntoIterator<Item = (&'a str, f64, usize)>)
     svg
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Layout {
-    /// Left to right, for wide screens.
-    Wide,
-    /// Top to bottom, for phones.
-    Tall,
-}
-
-impl Layout {
-    fn prefix(self) -> &'static str {
-        match self {
-            Layout::Wide => "pl-wide",
-            Layout::Tall => "pl-tall",
-        }
+fn prefix(layout: Layout) -> &'static str {
+    match layout {
+        Layout::Wide => "pl-wide",
+        Layout::Tall => "pl-tall",
     }
 }
 
@@ -76,7 +66,7 @@ pub fn Pipeline() -> impl IntoView {
     // The box that opened the details, to give the keyboard back to on close.
     let opener = StoredValue::new(String::new());
     let toggle = move |id: &'static str, layout: Layout| {
-        opener.set_value(format!("{}-{id}", layout.prefix()));
+        opener.set_value(format!("{}-{id}", prefix(layout)));
         active.update(|open| *open = if *open == Some(id) { None } else { Some(id) })
     };
     let close = move || {
@@ -85,59 +75,45 @@ pub fn Pipeline() -> impl IntoView {
     };
 
     let diagram = move |layout: Layout| {
-        let (width, height) = match layout {
-            Layout::Wide => (model::WIDE_WIDTH, model::WIDE_HEIGHT),
-            Layout::Tall => (WIDTH, HEIGHT),
-        };
-        let path_of = move |link: &model::Link| match layout {
-            Layout::Wide => link.wide_path,
-            Layout::Tall => link.path,
-        };
+        let (width, height) = layout.view_box();
+        let paths: Vec<(String, bool)> = LINKS
+            .iter()
+            .map(|link| (model::path(&model::route(link, layout)), link.live))
+            .collect();
         let particles = particles_svg(
-            LINKS.iter().map(|link| (path_of(link), if link.live { 3.5 } else { 1.8 }, 2)),
+            paths.iter().map(|(path, live)| (path.as_str(), if *live { 3.5 } else { 1.8 }, 2)),
         );
         view! {
             <svg viewBox=format!("0 0 {width} {height}")
-                 class=format!("pl-svg {}", layout.prefix())
+                 class=format!("pl-svg {}", prefix(layout))
                  role="group"
                  aria-label="Detailed pipeline diagram">
                 <rect width=width height=height fill="url(#arch-dots)" />
-                {LINKS.iter().map(|link| if link.live {
-                    view! { <path d=path_of(link) class="pipe-live" /> }.into_any()
+                {paths.into_iter().map(|(path, live)| if live {
+                    view! { <path d=path class="pipe-live" /> }.into_any()
                 } else {
                     view! {
-                        <path d=path_of(link) class="pipe-base" />
-                        <path d=path_of(link) class="pipe-flow" />
+                        <path d=path.clone() class="pipe-base" />
+                        <path d=path class="pipe-flow" />
                     }.into_any()
                 }).collect_view()}
                 <g inner_html=particles style="pointer-events:none" />
                 {ITEMS.iter().map(|item| {
                     let id = item.id;
                     let open = move || active.get() == Some(id);
-                    let (left, top, box_width, box_height, lines) = match layout {
-                        Layout::Wide => (
-                            model::step_left(item.step),
-                            item.lane.top(),
-                            model::WIDE_NODE_WIDTH,
-                            model::WIDE_NODE_HEIGHT,
-                            item.lines.to_vec(),
-                        ),
-                        Layout::Tall => (
-                            item.x - NODE_WIDTH / 2,
-                            item.y,
-                            NODE_WIDTH,
-                            NODE_HEIGHT,
-                            vec![item.name],
-                        ),
+                    let model::Rect { x, y, width, height } = model::rect(item, layout);
+                    let lines = match layout {
+                        Layout::Wide => item.lines.to_vec(),
+                        Layout::Tall => vec![item.name],
                     };
                     // Topics are pills; jobs and services are boxes.
-                    let radius = if matches!(item.details, Details::Topic { .. }) { box_height / 2 } else { 4 };
-                    let centre = left + box_width / 2;
+                    let radius = if matches!(item.details, Details::Topic { .. }) { height / 2.0 } else { 5.0 };
+                    let centre = x + width / 2.0;
                     // Lines of text 13 units apart, centred in the box.
-                    let first = top + box_height / 2 - (lines.len() as u32 * 13 + 11) / 2 + 10;
-                    let tag_y = first + lines.len() as u32 * 13 + 1;
+                    let first = y + height / 2.0 - (lines.len() as f32 * 13.0 + 11.0) / 2.0 + 10.0;
+                    let tag_y = first + lines.len() as f32 * 13.0 + 1.0;
                     view! {
-                        <g id=format!("{}-{id}", layout.prefix())
+                        <g id=format!("{}-{id}", prefix(layout))
                            class="arch-node pl-node"
                            class:active=open
                            data-item=id
@@ -154,9 +130,9 @@ pub fn Pipeline() -> impl IntoView {
                                    toggle(id, layout);
                                }
                            }>
-                            <rect x=left y=top width=box_width height=box_height rx=radius class="arch-rect" />
-                            {lines.into_iter().zip(0u32..).map(|(line, n)| view! {
-                                <text x=centre y=first + n * 13 class="arch-label">{line}</text>
+                            <rect x=x y=y width=width height=height rx=radius class="arch-rect" />
+                            {lines.into_iter().zip(0u8..).map(|(line, n)| view! {
+                                <text x=centre y=first + f32::from(n) * 13.0 class="arch-label">{line}</text>
                             }).collect_view()}
                             <text x=centre y=tag_y class="arch-sublabel">{model::label(item)}</text>
                         </g>
@@ -172,10 +148,7 @@ pub fn Pipeline() -> impl IntoView {
                 <li><span class="pl-key pl-key-topic"></span>"Kascada topic"</li>
                 <li><span class="pl-key pl-key-job"></span>"Koral job"</li>
                 <li><span class="pl-key pl-key-link"></span>"Data flow"</li>
-                <li>
-                    <span class="pl-key pl-key-live"></span>
-                    "Live updates: Query API reads the topic directly"
-                </li>
+                <li><span class="pl-key pl-key-live"></span>"Live updates"</li>
             </ul>
             {diagram(Layout::Wide)}
             {diagram(Layout::Tall)}

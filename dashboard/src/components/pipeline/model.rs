@@ -24,34 +24,15 @@ pub enum Details {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Lane {
-    Upper,
-    Middle,
-    Lower,
-}
-
-impl Lane {
-    pub fn top(self) -> u32 {
-        match self {
-            Lane::Upper => 42,
-            Lane::Middle => 97,
-            Lane::Lower => 152,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug)]
 pub struct Item {
     pub id: &'static str,
     pub name: &'static str,
     pub tag: &'static str,
-    /// Centre of the box and its top edge in the top-to-bottom layout.
-    pub x: u32,
-    pub y: u32,
-    /// Step and lane in the left-to-right layout.
-    pub step: u32,
-    pub lane: Lane,
+    /// Its step along the flow.
+    pub col: u8,
+    /// Across the flow: 0 is the centre line, -1 above it (left, top to bottom), 1 below.
+    pub row: i8,
     /// The name as the narrow boxes of the left-to-right layout break it.
     pub lines: &'static [&'static str],
     pub details: Details,
@@ -63,23 +44,146 @@ pub struct Link {
     pub to: &'static str,
     /// The Query API reading a topic itself, for live updates.
     pub live: bool,
-    /// SVG path from `from` to `to`, top-to-bottom and left-to-right.
-    pub path: &'static str,
-    pub wide_path: &'static str,
 }
 
-pub const WIDTH: u32 = 360;
-pub const HEIGHT: u32 = 638;
-pub const NODE_WIDTH: u32 = 150;
-pub const NODE_HEIGHT: u32 = 38;
-pub const WIDE_WIDTH: u32 = 1100;
-pub const WIDE_HEIGHT: u32 = 250;
-pub const WIDE_NODE_WIDTH: u32 = 82;
-pub const WIDE_NODE_HEIGHT: u32 = 56;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layout {
+    /// Left to right, for wide screens.
+    Wide,
+    /// The same diagram turned on its side, for phones.
+    Tall,
+}
 
-/// Left edge of a step's box in the left-to-right layout.
-pub fn step_left(step: u32) -> u32 {
-    4 + step * 101
+/// Sizes in SVG units. "Along" is the direction data flows, "across" is at right angles.
+struct Geometry {
+    /// A box along and across the flow.
+    along: f32,
+    across: f32,
+    /// Between steps, and the wider space where the flow splits.
+    gap: f32,
+    split_gap: f32,
+    /// From the centre line to a branch.
+    row: f32,
+    /// From a branch out to the live-update lines.
+    outside: f32,
+}
+
+const MARGIN: f32 = 8.0;
+const CORNER: f32 = 9.0;
+
+const fn geometry(layout: Layout) -> Geometry {
+    match layout {
+        Layout::Wide => Geometry { along: 80.0, across: 56.0, gap: 15.5, split_gap: 38.0, row: 88.0, outside: 28.0 },
+        Layout::Tall => Geometry { along: 40.0, across: 108.0, gap: 16.0, split_gap: 34.0, row: 116.0, outside: 14.0 },
+    }
+}
+
+impl Geometry {
+    /// The centre of a step, along the flow. The flow splits after steps 3 and 5.
+    fn step(&self, col: u8) -> f32 {
+        let splits = [3, 5].into_iter().filter(|split| *split < col).count();
+        MARGIN + self.along / 2.0
+            + f32::from(col) * (self.along + self.gap)
+            + splits as f32 * (self.split_gap - self.gap)
+    }
+
+    fn length(&self) -> f32 {
+        self.step(10) + self.along / 2.0 + MARGIN
+    }
+
+    /// From the centre line to the live-update lines.
+    fn edge(&self) -> f32 {
+        self.row + self.across / 2.0 + self.outside
+    }
+}
+
+impl Layout {
+    /// A point given along and across the flow, as SVG coordinates.
+    fn point(self, along: f32, across: f32) -> (f32, f32) {
+        let across = across + geometry(self).edge() + MARGIN;
+        match self {
+            Layout::Wide => (along, across),
+            Layout::Tall => (across, along),
+        }
+    }
+
+    /// Width and height of the whole diagram.
+    pub fn view_box(self) -> (f32, f32) {
+        let g = geometry(self);
+        let across = 2.0 * (g.edge() + MARGIN);
+        match self {
+            Layout::Wide => (g.length(), across),
+            Layout::Tall => (across, g.length()),
+        }
+    }
+}
+
+/// An item's box.
+#[derive(Clone, Copy, Debug)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+pub fn rect(item: &Item, layout: Layout) -> Rect {
+    let g = geometry(layout);
+    let (x, y) = layout.point(g.step(item.col), f32::from(item.row) * g.row);
+    let (width, height) = match layout {
+        Layout::Wide => (g.along, g.across),
+        Layout::Tall => (g.across, g.along),
+    };
+    Rect { x: x - width / 2.0, y: y - height / 2.0, width, height }
+}
+
+/// The corners of a connection, from one box's edge to the other's, in right angles.
+pub fn route(connection: &Link, layout: Layout) -> Vec<(f32, f32)> {
+    let g = geometry(layout);
+    let (from, to) = (item(connection.from), item(connection.to));
+    let (x1, x2) = (g.step(from.col), g.step(to.col));
+    let (y1, y2) = (f32::from(from.row) * g.row, f32::from(to.row) * g.row);
+    let (start, end) = (x1 + g.along / 2.0, x2 - g.along / 2.0);
+    let corners = if connection.live {
+        // Out to the side of the diagram, along it, and back in: unified-events over one
+        // side, profile-updates the other.
+        let side = if from.row == 0 { -1.0 } else { 1.0 };
+        let out = side * g.edge();
+        let half = side * g.across / 2.0;
+        vec![(x1, y1 + half), (x1, out), (x2, out), (x2, half)]
+    } else if from.row == to.row {
+        vec![(start, y1), (end, y2)]
+    } else if to.row != 0 {
+        // Splitting off: every branch leaves from one point between the two steps.
+        let split = (start + end) / 2.0;
+        vec![(start, y1), (split, y1), (split, y2), (end, y2)]
+    } else {
+        // Rejoining: along the branch, then into the side of the box.
+        vec![(start, y1), (x2, y1), (x2, f32::from(from.row) * g.across / 2.0)]
+    };
+    corners.into_iter().map(|(x, y)| layout.point(x, y)).collect()
+}
+
+/// An SVG path through `corners`, rounding each turn.
+pub fn path(corners: &[(f32, f32)]) -> String {
+    let towards = |from: (f32, f32), to: (f32, f32)| {
+        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+        let length = dx.abs() + dy.abs();
+        (dx / length, dy / length)
+    };
+    let mut path = format!("M{:.1},{:.1}", corners[0].0, corners[0].1);
+    for turn in corners.windows(3) {
+        let (a, b, c) = (turn[0], turn[1], turn[2]);
+        let (into, out) = (towards(a, b), towards(b, c));
+        path += &format!(
+            " L{:.1},{:.1} Q{:.1},{:.1} {:.1},{:.1}",
+            b.0 - into.0 * CORNER, b.1 - into.1 * CORNER,
+            b.0, b.1,
+            b.0 + out.0 * CORNER, b.1 + out.1 * CORNER,
+        );
+    }
+    let end = corners[corners.len() - 1];
+    path + &format!(" L{:.1},{:.1}", end.0, end.1)
 }
 
 pub const ITEMS: [Item; 15] = [
@@ -87,10 +191,8 @@ pub const ITEMS: [Item; 15] = [
         id: "producer",
         name: "Event producer",
         tag: "simulated",
-        x: 180,
-        y: 8,
-        step: 0,
-        lane: Lane::Middle,
+        col: 0,
+        row: 0,
         lines: &["Event", "producer"],
         details: Details::Service {
             does: "A program that simulates visitors of several tenants: page views, clicks, \
@@ -103,10 +205,8 @@ pub const ITEMS: [Item; 15] = [
         id: "raw-events",
         name: "raw-events",
         tag: "Kascada topic",
-        x: 180,
-        y: 66,
-        step: 1,
-        lane: Lane::Middle,
+        col: 1,
+        row: 0,
         lines: &["raw-", "events"],
         details: Details::Topic {
             record: "One thing a visitor did, as the producer sent it. The visitor is not yet \
@@ -117,10 +217,8 @@ pub const ITEMS: [Item; 15] = [
         id: "identity",
         name: "identity",
         tag: "Koral job",
-        x: 180,
-        y: 124,
-        step: 2,
-        lane: Lane::Middle,
+        col: 2,
+        row: 0,
         lines: &["identity"],
         details: Details::Job {
             does: "Works out who each event belongs to and adds that canonical ID to it. A new \
@@ -137,10 +235,8 @@ pub const ITEMS: [Item; 15] = [
         id: "identity-capture",
         name: "identity-capture",
         tag: "Kascada topic",
-        x: 180,
-        y: 182,
-        step: 3,
-        lane: Lane::Middle,
+        col: 3,
+        row: 0,
         lines: &["identity-", "capture"],
         details: Details::Topic {
             record: "One raw event after identity resolution: it now carries the visitor's canonical \
@@ -151,10 +247,8 @@ pub const ITEMS: [Item; 15] = [
         id: "unified",
         name: "unified",
         tag: "Koral job",
-        x: 97,
-        y: 240,
-        step: 4,
-        lane: Lane::Upper,
+        col: 4,
+        row: 0,
         lines: &["unified"],
         details: Details::Job {
             does: "Publishes each identified event without the identity job's two merge columns. \
@@ -168,10 +262,8 @@ pub const ITEMS: [Item; 15] = [
         id: "merges",
         name: "merges",
         tag: "Koral job",
-        x: 263,
-        y: 240,
-        step: 4,
-        lane: Lane::Lower,
+        col: 4,
+        row: 1,
         lines: &["merges"],
         details: Details::Job {
             does: "Picks out the events that joined two identities and writes one merge record \
@@ -185,10 +277,8 @@ pub const ITEMS: [Item; 15] = [
         id: "unified-events",
         name: "unified-events",
         tag: "Kascada topic",
-        x: 97,
-        y: 298,
-        step: 5,
-        lane: Lane::Upper,
+        col: 5,
+        row: 0,
         lines: &["unified-", "events"],
         details: Details::Topic {
             record: "One event with the canonical ID of the user who did it.",
@@ -198,10 +288,8 @@ pub const ITEMS: [Item; 15] = [
         id: "identity-merges",
         name: "identity-merges",
         tag: "Kascada topic",
-        x: 263,
-        y: 298,
-        step: 5,
-        lane: Lane::Lower,
+        col: 5,
+        row: 1,
         lines: &["identity-", "merges"],
         details: Details::Topic {
             record: "One merge: the canonical ID that was replaced and the one that replaced it. \
@@ -214,10 +302,8 @@ pub const ITEMS: [Item; 15] = [
         id: "sessions",
         name: "sessions",
         tag: "Koral job",
-        x: 97,
-        y: 356,
-        step: 6,
-        lane: Lane::Upper,
+        col: 6,
+        row: -1,
         lines: &["sessions"],
         details: Details::Job {
             does: "Groups events by tenant and session ID. A session closes after 30 minutes \
@@ -234,10 +320,8 @@ pub const ITEMS: [Item; 15] = [
         id: "profiles",
         name: "profiles",
         tag: "Koral job",
-        x: 263,
-        y: 356,
-        step: 6,
-        lane: Lane::Lower,
+        col: 6,
+        row: 1,
         lines: &["profiles"],
         details: Details::Job {
             does: "Keeps one profile per tenant and canonical ID and publishes it again whenever \
@@ -254,10 +338,8 @@ pub const ITEMS: [Item; 15] = [
         id: "session-events",
         name: "session-events",
         tag: "Kascada topic",
-        x: 97,
-        y: 414,
-        step: 7,
-        lane: Lane::Upper,
+        col: 7,
+        row: -1,
         lines: &["session-", "events"],
         details: Details::Topic {
             record: "The summary of one closed session.",
@@ -267,10 +349,8 @@ pub const ITEMS: [Item; 15] = [
         id: "profile-updates",
         name: "profile-updates",
         tag: "Kascada topic",
-        x: 263,
-        y: 414,
-        step: 7,
-        lane: Lane::Lower,
+        col: 7,
+        row: 1,
         lines: &["profile-", "updates"],
         details: Details::Topic {
             record: "The whole of one user's profile as it now stands, sent each time it is created or \
@@ -281,10 +361,8 @@ pub const ITEMS: [Item; 15] = [
         id: "flaredb",
         name: "FlareDB",
         tag: "SQL analytics",
-        x: 180,
-        y: 480,
-        step: 8,
-        lane: Lane::Middle,
+        col: 8,
+        row: 0,
         lines: &["FlareDB"],
         details: Details::Service {
             does: "Loads three topics into three tables and answers SQL over them. events holds \
@@ -297,10 +375,8 @@ pub const ITEMS: [Item; 15] = [
         id: "query-api",
         name: "Query API",
         tag: "GraphQL + WS",
-        x: 180,
-        y: 538,
-        step: 9,
-        lane: Lane::Middle,
+        col: 9,
+        row: 0,
         lines: &["Query API"],
         details: Details::Service {
             does: "A GraphQL service. It answers queries by running SQL on FlareDB. For live \
@@ -313,10 +389,8 @@ pub const ITEMS: [Item; 15] = [
         id: "dashboard",
         name: "Dashboard",
         tag: "Leptos",
-        x: 180,
-        y: 596,
-        step: 10,
-        lane: Lane::Middle,
+        col: 10,
+        row: 0,
         lines: &["Dashboard"],
         details: Details::Service {
             does: "The site you are reading, written with Leptos: rendered on the server, \
@@ -326,53 +400,33 @@ pub const ITEMS: [Item; 15] = [
     },
 ];
 
-const fn link(
-    from: &'static str,
-    to: &'static str,
-    path: &'static str,
-    wide_path: &'static str,
-) -> Link {
-    Link { from, to, live: false, path, wide_path }
+const fn link(from: &'static str, to: &'static str) -> Link {
+    Link { from, to, live: false }
 }
 
-const fn live(
-    from: &'static str,
-    to: &'static str,
-    path: &'static str,
-    wide_path: &'static str,
-) -> Link {
-    Link { from, to, live: true, path, wide_path }
+const fn live(from: &'static str, to: &'static str) -> Link {
+    Link { from, to, live: true }
 }
 
 pub const LINKS: [Link; 18] = [
-    link("producer", "raw-events", "M180,46 L180,66", "M86,125 L105,125"),
-    link("raw-events", "identity", "M180,104 L180,124", "M187,125 L206,125"),
-    link("identity", "identity-capture", "M180,162 L180,182", "M288,125 L307,125"),
-    link("identity-capture", "unified", "M150,220 C150,232 97,228 97,240", "M389,125 C399,125 398,70 408,70"),
-    link("identity-capture", "merges", "M210,220 C210,232 263,228 263,240", "M389,125 C399,125 398,180 408,180"),
-    link("unified", "unified-events", "M97,278 L97,298", "M490,70 L509,70"),
-    link("merges", "identity-merges", "M263,278 L263,298", "M490,180 L509,180"),
-    link("unified-events", "sessions", "M97,336 L97,356", "M591,70 L610,70"),
-    link("unified-events", "profiles", "M130,336 C130,350 230,342 230,356", "M591,82 C606,86 595,180 610,180"),
-    link("sessions", "session-events", "M97,394 L97,414", "M692,70 L711,70"),
-    link("profiles", "profile-updates", "M263,394 L263,414", "M692,180 L711,180"),
-    link("unified-events", "flaredb", "M155,336 C155,346 180,344 180,360 L180,480", "M575,96 C575,118 590,125 612,125 L812,125"),
-    link("session-events", "flaredb", "M97,452 C97,470 135,462 135,480", "M793,70 C818,70 832,76 832,97"),
-    link("profile-updates", "flaredb", "M263,452 C263,470 225,462 225,480", "M793,180 C818,180 832,174 832,153"),
-    link("flaredb", "query-api", "M180,518 L180,538", "M894,125 L913,125"),
-    link("query-api", "dashboard", "M180,576 L180,596", "M995,125 L1014,125"),
-    live(
-        "unified-events",
-        "query-api",
-        "M22,317 L14,317 Q8,317 8,323 L8,551 Q8,557 14,557 L105,557",
-        "M550,42 L550,18 Q550,12 556,12 L948,12 Q954,12 954,18 L954,97",
-    ),
-    live(
-        "profile-updates",
-        "query-api",
-        "M338,433 L346,433 Q352,433 352,439 L352,551 Q352,557 346,557 L255,557",
-        "M752,208 L752,232 Q752,238 758,238 L948,238 Q954,238 954,232 L954,153",
-    ),
+    link("producer", "raw-events"),
+    link("raw-events", "identity"),
+    link("identity", "identity-capture"),
+    link("identity-capture", "unified"),
+    link("identity-capture", "merges"),
+    link("unified", "unified-events"),
+    link("merges", "identity-merges"),
+    link("unified-events", "sessions"),
+    link("unified-events", "profiles"),
+    link("sessions", "session-events"),
+    link("profiles", "profile-updates"),
+    link("unified-events", "flaredb"),
+    link("session-events", "flaredb"),
+    link("profile-updates", "flaredb"),
+    link("flaredb", "query-api"),
+    link("query-api", "dashboard"),
+    live("unified-events", "query-api"),
+    live("profile-updates", "query-api"),
 ];
 
 /// The query API's name for a topic.
@@ -488,22 +542,115 @@ mod tests {
         }
     }
 
+    const LAYOUTS: [Layout; 2] = [Layout::Wide, Layout::Tall];
+
+    type Segment = ((f32, f32), (f32, f32));
+
+    fn segments(link: &Link, layout: Layout) -> Vec<Segment> {
+        let corners = route(link, layout);
+        corners.windows(2).map(|pair| (pair[0], pair[1])).collect()
+    }
+
+    /// The box around a segment; segments only run level or upright.
+    fn bounds(((x1, y1), (x2, y2)): Segment) -> (f32, f32, f32, f32) {
+        assert!(x1 == x2 || y1 == y2, "a connection runs at an angle");
+        (x1.min(x2), y1.min(y2), x1.max(x2), y1.max(y2))
+    }
+
     #[test]
-    fn the_left_to_right_layout_fits_and_no_boxes_overlap() {
-        for (index, item) in ITEMS.iter().enumerate() {
-            assert!(step_left(item.step) + WIDE_NODE_WIDTH <= WIDE_WIDTH, "{}", item.id);
-            assert!(item.lane.top() + WIDE_NODE_HEIGHT <= WIDE_HEIGHT, "{}", item.id);
-            assert_eq!(item.lines.concat().replace(' ', ""), item.name.replace(' ', ""));
-            for other in &ITEMS[index + 1..] {
-                assert!((item.step, item.lane) != (other.step, other.lane), "{}", other.id);
+    fn boxes_fit_and_do_not_overlap() {
+        for layout in LAYOUTS {
+            let (width, height) = layout.view_box();
+            for (index, item) in ITEMS.iter().enumerate() {
+                let a = rect(item, layout);
+                assert!(a.x >= 0.0 && a.y >= 0.0, "{}", item.id);
+                assert!(a.x + a.width <= width && a.y + a.height <= height, "{}", item.id);
+                assert_eq!(item.lines.concat().replace(' ', ""), item.name.replace(' ', ""));
+                for other in &ITEMS[index + 1..] {
+                    let b = rect(other, layout);
+                    let apart = a.x + a.width < b.x || b.x + b.width < a.x
+                        || a.y + a.height < b.y || b.y + b.height < a.y;
+                    assert!(apart, "{} {}", item.id, other.id);
+                }
             }
         }
     }
 
     #[test]
-    fn data_flows_left_to_right() {
+    fn no_two_connections_cross() {
+        for layout in LAYOUTS {
+            for (index, one) in LINKS.iter().enumerate() {
+                for other in &LINKS[index + 1..] {
+                    // Connections from, or to, the same item may run together.
+                    let joined = one.from == other.from || one.to == other.to
+                        || one.to == other.from || one.from == other.to;
+                    for a in segments(one, layout) {
+                        for b in segments(other, layout) {
+                            let (a, b) = (bounds(a), bounds(b));
+                            let meet = a.0 <= b.2 && b.0 <= a.2 && a.1 <= b.3 && b.1 <= a.3;
+                            // Each passing through the inside of the other.
+                            let within = |low: f32, at: f32, high: f32| low < at && at < high;
+                            let cross = (within(a.0, b.0, a.2) && within(b.1, a.1, b.3) && b.0 == b.2 && a.1 == a.3)
+                                || (within(b.0, a.0, b.2) && within(a.1, b.1, a.3) && a.0 == a.2 && b.1 == b.3);
+                            assert!(!cross && (joined || !meet),
+                                "{layout:?}: {}->{} meets {}->{}", one.from, one.to, other.from, other.to);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn no_connection_passes_through_a_box() {
+        for layout in LAYOUTS {
+            for link in &LINKS {
+                for segment in segments(link, layout) {
+                    let (left, top, right, bottom) = bounds(segment);
+                    for item in &ITEMS {
+                        let b = rect(item, layout);
+                        let inside = left < b.x + b.width - 0.01 && right > b.x + 0.01
+                            && top < b.y + b.height - 0.01 && bottom > b.y + 0.01;
+                        assert!(!inside, "{layout:?}: {}->{} through {}", link.from, link.to, item.id);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_sessions_and_profiles_branches_mirror_each_other() {
+        let find = |from, to| LINKS.iter().find(|l| l.from == from && l.to == to && !l.live).unwrap();
+        let pairs = [
+            (find("unified-events", "sessions"), find("unified-events", "profiles")),
+            (find("sessions", "session-events"), find("profiles", "profile-updates")),
+            (find("session-events", "flaredb"), find("profile-updates", "flaredb")),
+        ];
+        for layout in LAYOUTS {
+            let (width, height) = layout.view_box();
+            let mirror = |(x, y): (f32, f32)| match layout {
+                Layout::Wide => (x, height - y),
+                Layout::Tall => (width - x, y),
+            };
+            for (above, below) in pairs {
+                let mirrored: Vec<_> = route(above, layout).into_iter().map(mirror).collect();
+                assert_eq!(mirrored, route(below, layout), "{layout:?} {}->{}", above.from, above.to);
+            }
+        }
+    }
+
+    #[test]
+    fn turns_are_rounded() {
+        assert_eq!(
+            path(&[(0.0, 0.0), (20.0, 0.0), (20.0, 30.0)]),
+            "M0.0,0.0 L11.0,0.0 Q20.0,0.0 20.0,9.0 L20.0,30.0"
+        );
+    }
+
+    #[test]
+    fn data_flows_forwards() {
         for link in LINKS {
-            assert!(item(link.from).step < item(link.to).step, "{} -> {}", link.from, link.to);
+            assert!(item(link.from).col < item(link.to).col, "{} -> {}", link.from, link.to);
         }
     }
 }
