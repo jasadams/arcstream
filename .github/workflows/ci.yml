@@ -77,3 +77,6 @@ jobs:
           targets: ${{ matrix.target }}
       - name: Check profile transport in dashboard
         run: scripts/dev-build cargo check --locked --manifest-path dashboard/Cargo.toml --features ${{ matrix.features }} --target ${{ matrix.target }}
+      - name: Test dashboard SSR
+        if: matrix.features == 'ssr'
+        run: scripts/dev-build cargo test --locked --manifest-path dashboard/Cargo.toml --features ssr --target ${{ matrix.target }}

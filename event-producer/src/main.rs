@@ -932,8 +932,8 @@ async fn main() {
     };
 
     // --- Kafka producer ---
-    // Bounded librdkafka memory/throughput settings come from the command
-    // line/environment (defaults match the tuned production values).
+    // Bounded librdkafka settings come from the command line/environment;
+    // defaults keep the prior live and backfill timing behavior.
     let producer: FutureProducer = args
         .producer_config()
         .create()
