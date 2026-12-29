@@ -178,6 +178,29 @@ async fn a_slow_topic_loses_nothing() {
     }
 }
 
+/// Koral compresses what it writes with zstd, so the reader must be able to open it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_zstd_compressed_record_is_read() {
+    let broker = Broker::start();
+    let producer: FutureProducer = ClientConfig::new()
+        .set("bootstrap.servers", broker.cluster.bootstrap_servers())
+        .set("compression.type", "zstd")
+        .create()
+        .expect("a zstd producer");
+    // Long and repetitive: a batch that would not shrink is sent uncompressed.
+    let payload = format!(r#"{{"page_url":"{}"}}"#, "/pricing".repeat(500));
+    producer
+        .send(
+            FutureRecord::<(), _>::to(Topic::UnifiedEvents.name()).payload(&payload),
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("written");
+
+    let (_, mut live) = broker.feeds().watch(Topic::UnifiedEvents);
+    assert_eq!(receive(&mut live).await.json, payload);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_subscription_takes_exactly_the_six_topics() {
     let broker = Broker::start();
