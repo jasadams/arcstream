@@ -148,6 +148,7 @@ async fn main() {
     .data(flaredb.live.clone())
     .data(profile_tx)
     .data(event_tx)
+    .data(Arc::new(streaming::topic_feed::TopicFeeds::new(kafka_brokers.clone())))
     .limit_depth(5)
     .limit_complexity(1000)
     .finish();
