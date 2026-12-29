@@ -49,6 +49,147 @@ struct Args {
     /// Backfill end date (YYYY-MM-DD, default: today)
     #[arg(long)]
     backfill_end: Option<String>,
+
+    /// Maximum unacknowledged backfilled deliveries held in memory
+    #[arg(
+        long,
+        env = "EVENT_PRODUCER_MAX_UNACKNOWLEDGED",
+        default_value_t = DEFAULT_MAX_UNACKNOWLEDGED,
+        value_parser = positive_usize
+    )]
+    max_unacknowledged: usize,
+
+    /// librdkafka batch.size in bytes
+    #[arg(
+        long,
+        env = "EVENT_PRODUCER_BATCH_SIZE",
+        default_value_t = DEFAULT_BATCH_SIZE,
+        value_parser = positive_usize
+    )]
+    batch_size: usize,
+
+    /// librdkafka queue.buffering.max.messages
+    #[arg(
+        long,
+        env = "EVENT_PRODUCER_QUEUE_BUFFERING_MAX_MESSAGES",
+        default_value_t = DEFAULT_QUEUE_BUFFERING_MAX_MESSAGES,
+        value_parser = positive_usize
+    )]
+    queue_buffering_max_messages: usize,
+
+    /// librdkafka queue.buffering.max.kbytes
+    #[arg(
+        long,
+        env = "EVENT_PRODUCER_QUEUE_BUFFERING_MAX_KBYTES",
+        default_value_t = DEFAULT_QUEUE_BUFFERING_MAX_KBYTES,
+        value_parser = positive_usize
+    )]
+    queue_buffering_max_kbytes: usize,
+
+    /// librdkafka max.in.flight.requests.per.connection
+    #[arg(
+        long,
+        env = "EVENT_PRODUCER_MAX_IN_FLIGHT_REQUESTS",
+        default_value_t = DEFAULT_MAX_IN_FLIGHT_REQUESTS,
+        value_parser = positive_usize
+    )]
+    max_in_flight_requests: usize,
+
+    /// librdkafka linger.ms
+    #[arg(
+        long,
+        env = "EVENT_PRODUCER_LINGER_MS",
+        default_value_t = DEFAULT_LINGER_MS,
+        value_parser = non_negative_u64
+    )]
+    linger_ms: u64,
+
+    /// Kafka compression type: none, gzip, snappy, lz4 or zstd
+    #[arg(
+        long,
+        env = "EVENT_PRODUCER_COMPRESSION_TYPE",
+        default_value = DEFAULT_COMPRESSION_TYPE,
+        value_parser = parse_compression_type
+    )]
+    compression_type: String,
+
+    /// librdkafka message.timeout.ms
+    #[arg(
+        long,
+        env = "EVENT_PRODUCER_MESSAGE_TIMEOUT_MS",
+        default_value_t = DEFAULT_MESSAGE_TIMEOUT_MS,
+        value_parser = positive_u64
+    )]
+    message_timeout_ms: u64,
+}
+
+const DEFAULT_MAX_UNACKNOWLEDGED: usize = 2_048;
+const DEFAULT_BATCH_SIZE: usize = 262_144;
+const DEFAULT_QUEUE_BUFFERING_MAX_MESSAGES: usize = 8_192;
+const DEFAULT_QUEUE_BUFFERING_MAX_KBYTES: usize = 16_384;
+const DEFAULT_MAX_IN_FLIGHT_REQUESTS: usize = 5;
+const DEFAULT_LINGER_MS: u64 = 100;
+const DEFAULT_COMPRESSION_TYPE: &str = "lz4";
+const DEFAULT_MESSAGE_TIMEOUT_MS: u64 = 5_000;
+
+fn positive_usize(value: &str) -> Result<usize, String> {
+    let parsed: usize = value
+        .parse()
+        .map_err(|_| format!("expected a positive whole number, got '{value}'"))?;
+    if parsed == 0 {
+        return Err("must be greater than 0".to_string());
+    }
+    Ok(parsed)
+}
+
+fn positive_u64(value: &str) -> Result<u64, String> {
+    let parsed: u64 = value
+        .parse()
+        .map_err(|_| format!("expected a positive whole number, got '{value}'"))?;
+    if parsed == 0 {
+        return Err("must be greater than 0".to_string());
+    }
+    Ok(parsed)
+}
+
+fn non_negative_u64(value: &str) -> Result<u64, String> {
+    value
+        .parse()
+        .map_err(|_| format!("expected a non-negative whole number, got '{value}'"))
+}
+
+fn parse_compression_type(value: &str) -> Result<String, String> {
+    match value {
+        "none" | "gzip" | "snappy" | "lz4" | "zstd" => Ok(value.to_string()),
+        other => Err(format!(
+            "invalid compression type '{other}': expected none, gzip, snappy, lz4 or zstd"
+        )),
+    }
+}
+
+impl Args {
+    /// librdkafka producer settings from the command line/environment.
+    fn producer_config(&self) -> ClientConfig {
+        let mut config = ClientConfig::new();
+        config
+            .set("bootstrap.servers", &self.broker)
+            .set("compression.type", &self.compression_type)
+            .set("batch.size", self.batch_size.to_string())
+            .set("queue.buffering.max.messages", self.queue_buffering_max_messages.to_string())
+            .set("queue.buffering.max.kbytes", self.queue_buffering_max_kbytes.to_string())
+            .set(
+                "max.in.flight.requests.per.connection",
+                self.max_in_flight_requests.to_string(),
+            )
+            .set("linger.ms", self.linger_ms.to_string())
+            .set("message.timeout.ms", self.message_timeout_ms.to_string());
+        if self.backfill {
+            // Events wait in a long queue here; idempotence keeps retried
+            // batches in order.
+            config.set("enable.idempotence", "true");
+        }
+        config
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -701,10 +842,6 @@ impl SendTally {
     }
 }
 
-/// Backfilled events sent but not yet acknowledged by the broker, at most
-/// (lowered with the librdkafka queue caps for the 128Mi history Job).
-const MAX_UNACKNOWLEDGED: usize = 2_048;
-
 /// Wait for the broker's answer to one backfilled event and count it.
 async fn record_delivery(tally: &mut SendTally, delivery: Option<DeliveryFuture>) {
     let Some(delivery) = delivery else { return };
@@ -775,32 +912,16 @@ async fn main() {
         Utc::now()
     };
 
-    // --- Kafka producer (with throughput tuning for backfill) ---
-    let mut producer_config = ClientConfig::new();
-    // Bound librdkafka memory for both the 128Mi history Job and 64Mi live
-    // producer: small batches/queue and explicit in-flight cap. Both modes write
-    // raw-events with explicit lz4 (the disk/zstd planning assumes lz4).
-    producer_config
-        .set("bootstrap.servers", &args.broker)
-        .set("compression.type", "lz4")
-        .set("batch.size", "262144")
-        .set("queue.buffering.max.messages", "8192")
-        .set("queue.buffering.max.kbytes", "16384")
-        .set("max.in.flight.requests.per.connection", "5");
-
-    if args.backfill {
-        // Events wait in a long queue here, so they keep librdkafka's default
-        // delivery timeout; idempotence keeps retried batches in order.
-        producer_config
-            .set("enable.idempotence", "true")
-            .set("linger.ms", "100");
-    } else {
-        producer_config.set("message.timeout.ms", "5000");
-    }
-
-    let producer: FutureProducer = producer_config
+    // --- Kafka producer ---
+    // Bounded librdkafka memory/throughput settings come from the command
+    // line/environment (defaults match the tuned production values).
+    let producer: FutureProducer = args
+        .producer_config()
         .create()
-        .expect("failed to create Kafka producer");
+        .unwrap_or_else(|error| {
+            eprintln!("Invalid producer configuration: {error}");
+            std::process::exit(2);
+        });
 
     let tenant_slice = &TENANTS[..args.tenants.min(TENANTS.len())];
 
@@ -1211,7 +1332,7 @@ async fn main() {
             }
             // Delivery reports arrive about in order, so waiting for the oldest
             // bounds how many events are unacknowledged.
-            while deliveries.len() > MAX_UNACKNOWLEDGED {
+            while deliveries.len() > args.max_unacknowledged {
                 record_delivery(&mut tally, deliveries.pop_front()).await;
             }
         } else {
@@ -1553,5 +1674,118 @@ mod tally_tests {
         let done = backfill_done_line(123_362_121, 90, target_end, target_end, 1518.5);
         assert!(done.contains("reached=2026-12-28"), "{done}");
         assert!(done.contains("target_end=2026-12-28"), "{done}");
+    }
+
+    #[test]
+    fn producer_options_defaults_changed_values_env_and_invalid_refused() {
+        use clap::Parser;
+        use super::{
+            Args, DEFAULT_BATCH_SIZE, DEFAULT_COMPRESSION_TYPE, DEFAULT_LINGER_MS,
+            DEFAULT_MAX_IN_FLIGHT_REQUESTS, DEFAULT_MAX_UNACKNOWLEDGED,
+            DEFAULT_MESSAGE_TIMEOUT_MS, DEFAULT_QUEUE_BUFFERING_MAX_KBYTES,
+            DEFAULT_QUEUE_BUFFERING_MAX_MESSAGES,
+        };
+
+        let defaults = Args::try_parse_from(["event-producer"]).expect("defaults parse");
+        assert_eq!(defaults.max_unacknowledged, DEFAULT_MAX_UNACKNOWLEDGED);
+        let config = defaults.producer_config();
+        assert_eq!(config.get("compression.type"), Some(DEFAULT_COMPRESSION_TYPE));
+        assert_eq!(config.get("batch.size"), Some(DEFAULT_BATCH_SIZE.to_string().as_str()));
+        assert_eq!(
+            config.get("queue.buffering.max.messages"),
+            Some(DEFAULT_QUEUE_BUFFERING_MAX_MESSAGES.to_string().as_str())
+        );
+        assert_eq!(
+            config.get("queue.buffering.max.kbytes"),
+            Some(DEFAULT_QUEUE_BUFFERING_MAX_KBYTES.to_string().as_str())
+        );
+        assert_eq!(
+            config.get("max.in.flight.requests.per.connection"),
+            Some(DEFAULT_MAX_IN_FLIGHT_REQUESTS.to_string().as_str())
+        );
+        assert_eq!(config.get("linger.ms"), Some(DEFAULT_LINGER_MS.to_string().as_str()));
+        assert_eq!(
+            config.get("message.timeout.ms"),
+            Some(DEFAULT_MESSAGE_TIMEOUT_MS.to_string().as_str())
+        );
+        assert_eq!(config.get("enable.idempotence"), None);
+
+        let changed = Args::try_parse_from([
+            "event-producer",
+            "--max-unacknowledged",
+            "17",
+            "--batch-size",
+            "131072",
+            "--queue-buffering-max-messages",
+            "123",
+            "--queue-buffering-max-kbytes",
+            "456",
+            "--max-in-flight-requests",
+            "2",
+            "--linger-ms",
+            "7",
+            "--compression-type",
+            "zstd",
+            "--message-timeout-ms",
+            "9000",
+            "--backfill",
+        ])
+        .expect("changed options parse");
+        assert_eq!(changed.max_unacknowledged, 17);
+        let changed_config = changed.producer_config();
+        assert_eq!(changed_config.get("compression.type"), Some("zstd"));
+        assert_eq!(changed_config.get("batch.size"), Some("131072"));
+        assert_eq!(changed_config.get("queue.buffering.max.messages"), Some("123"));
+        assert_eq!(changed_config.get("queue.buffering.max.kbytes"), Some("456"));
+        assert_eq!(changed_config.get("max.in.flight.requests.per.connection"), Some("2"));
+        assert_eq!(changed_config.get("linger.ms"), Some("7"));
+        assert_eq!(changed_config.get("message.timeout.ms"), Some("9000"));
+        assert_eq!(changed_config.get("enable.idempotence"), Some("true"));
+
+        let env_pairs = [
+            ("EVENT_PRODUCER_MAX_UNACKNOWLEDGED", "19"),
+            ("EVENT_PRODUCER_BATCH_SIZE", "65536"),
+            ("EVENT_PRODUCER_QUEUE_BUFFERING_MAX_MESSAGES", "321"),
+            ("EVENT_PRODUCER_QUEUE_BUFFERING_MAX_KBYTES", "654"),
+            ("EVENT_PRODUCER_MAX_IN_FLIGHT_REQUESTS", "3"),
+            ("EVENT_PRODUCER_LINGER_MS", "11"),
+            ("EVENT_PRODUCER_COMPRESSION_TYPE", "snappy"),
+            ("EVENT_PRODUCER_MESSAGE_TIMEOUT_MS", "12000"),
+        ];
+        for (key, value) in env_pairs {
+            std::env::set_var(key, value);
+        }
+        let from_env = Args::try_parse_from(["event-producer"]);
+        for (key, _value) in env_pairs {
+            std::env::remove_var(key);
+        }
+        let from_env = from_env.expect("environment options parse");
+        assert_eq!(from_env.max_unacknowledged, 19);
+        let env_config = from_env.producer_config();
+        assert_eq!(env_config.get("batch.size"), Some("65536"));
+        assert_eq!(env_config.get("queue.buffering.max.messages"), Some("321"));
+        assert_eq!(env_config.get("queue.buffering.max.kbytes"), Some("654"));
+        assert_eq!(env_config.get("max.in.flight.requests.per.connection"), Some("3"));
+        assert_eq!(env_config.get("linger.ms"), Some("11"));
+        assert_eq!(env_config.get("compression.type"), Some("snappy"));
+        assert_eq!(env_config.get("message.timeout.ms"), Some("12000"));
+
+        for bad in [
+            vec!["event-producer", "--max-unacknowledged", "0"],
+            vec!["event-producer", "--batch-size", "0"],
+            vec!["event-producer", "--queue-buffering-max-messages", "0"],
+            vec!["event-producer", "--queue-buffering-max-kbytes", "0"],
+            vec!["event-producer", "--max-in-flight-requests", "0"],
+            vec!["event-producer", "--linger-ms", "-1"],
+            vec!["event-producer", "--message-timeout-ms", "0"],
+            vec!["event-producer", "--compression-type", "brotli"],
+            vec!["event-producer", "--batch-size", "not-a-number"],
+        ] {
+            assert!(Args::try_parse_from(bad.clone()).is_err(), "accepted {bad:?}");
+        }
+        std::env::set_var("EVENT_PRODUCER_QUEUE_BUFFERING_MAX_MESSAGES", "bad");
+        let bad_env = Args::try_parse_from(["event-producer"]);
+        std::env::remove_var("EVENT_PRODUCER_QUEUE_BUFFERING_MAX_MESSAGES");
+        assert!(bad_env.is_err());
     }
 }

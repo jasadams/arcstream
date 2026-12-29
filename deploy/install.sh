@@ -38,18 +38,6 @@ check_prereqs() {
     if [ "$ok" = false ]; then
         exit 1
     fi
-    local mem_kb
-    if [ -f /proc/meminfo ]; then
-        mem_kb=$(grep MemTotal /proc/meminfo | awk '{print $2}')
-    elif command -v sysctl >/dev/null 2>&1; then
-        mem_kb=$(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1024 ))
-    else
-        mem_kb=0
-    fi
-    if [ "$mem_kb" -gt 0 ] && [ "$mem_kb" -lt 12000000 ]; then
-        warn "This system has $(( mem_kb / 1024 / 1024 ))GB RAM. Arcstream recommends at least 12GB."
-        warn "The stack may run slowly or fail to start with insufficient memory."
-    fi
 }
 
 download_files() {
