@@ -98,8 +98,6 @@ data:
   axes:
     rows:
       label: ""
-style:
-  height: 280
 "#
     )
 }
@@ -126,8 +124,6 @@ data:
   axes:
     rows:
       label: "{y_label}"
-style:
-  height: 280
 "#
     )
 }
@@ -156,8 +152,6 @@ data:
   axes:
     rows:
       label: ""
-style:
-  height: 280
 "#
     )
 }
@@ -182,8 +176,6 @@ data:
   type: doughnut
   columns: label
   rows: value
-style:
-  height: 280
 "#
     )
 }
@@ -301,7 +293,7 @@ pub fn StatsPage() -> impl IntoView {
     let ranges = [TimeRange::Day, TimeRange::Week, TimeRange::Month, TimeRange::Quarter];
 
     view! {
-        <Title text="Analytics — CDP Dashboard"/>
+        <Title text="Analytics — Arcstream"/>
         <div class="stats-header">
             <h2>"Live Analytics"</h2>
             <div class="range-selector">
@@ -338,7 +330,7 @@ pub fn StatsPage() -> impl IntoView {
 
         <div class="live-callout">
             <span class="live-dot"></span>
-            "Live events stream through Redpanda, are processed by Streamr, and reach these charts through FlareDB."
+            "Every chart is answered live by FlareDB, from events that came through Kascada and Koral seconds ago."
         </div>
 
         <div class="metric-cards">
@@ -547,5 +539,36 @@ fn ChartPanel(title: &'static str, spec: String) -> impl IntoView {
     view! {
         <h3 class="chart-title">{title}</h3>
         <ChartMLChart spec=spec_signal chartml=chartml />
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chartml_core::element::ChartElement;
+
+    /// Every spec the Analytics page builds renders with the real library, at
+    /// the 400px height `.chart-panel` in main.css reserves room for.
+    #[test]
+    fn every_chart_spec_renders_at_the_height_its_panel_reserves() {
+        let series = [TimeSeriesPoint { bucket: "2026-01-01".into(), value: 3.0 }];
+        let grouped = [GroupedTimeSeriesPoint {
+            bucket: "2026-01-01".into(),
+            group: "page_view".into(),
+            value: 3.0,
+        }];
+        let breakdown = [BreakdownRow { label: "/docs".into(), value: 3.0 }];
+        let chartml = create_chartml();
+        for spec in [
+            build_stacked_bar_spec(&grouped),
+            build_line_spec(&series, "seconds"),
+            build_bar_spec(&breakdown),
+            build_doughnut_spec(&breakdown),
+        ] {
+            match chartml.render_from_yaml(&spec) {
+                Ok(ChartElement::Svg { height, .. }) => assert_eq!(height, Some(400.0), "{spec}"),
+                other => panic!("{spec}\nrendered {other:?}"),
+            }
+        }
     }
 }

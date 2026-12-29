@@ -86,10 +86,24 @@ in raw-events. A run without its final line fails the check. `subscription-check
 requires both `profileUpdates` and `liveEvents` to deliver.
 
 This stack run does not exercise identity merges: the producer rarely makes one in a short run
-(see `identity-merges` staying empty). Koral's `tests/it/identity.rs` checks the identity and
-merges SQL against a Flink oracle and across a restart.
+(see `identity-merges` staying empty). Koral's `tests/it/identity.rs` checks an earlier, longer
+form of the identity SQL against a Flink oracle and across a restart, and its `tests/it/kafka.rs`
+runs the merges SQL on a few sample rows.
+
+The current identity, sessions and profiles SQL were checked for crash recovery, each job on its
+own. Each was killed with `kill -9` four times partway through about 127,000 events, restarted on
+the same state, and compared with an uninterrupted run on the same input (for sessions and
+profiles, that of an uninterrupted identity run). No event was lost, the last published copy of
+every event carried IDs that correspond one to one with the uninterrupted run, the final sessions
+were identical, and the final profiles matched in every field but `action` (whether the record
+created or updated the profile), which was not compared.
 
 Delivery is at-least-once: after a crash some events reach unified-events twice, and profiles
 count them twice (Koral KOR-54). FlareDB's `events` table keeps those duplicate events too (it
 has no primary key to drop them by), so its counts after a crash include the repeats, as the
 profiles do; sessions may likewise be published more than once.
+
+New IDs are random, so replaying identity after a crash can give a device or user first seen
+since the last checkpoint a different new ID. Events already published keep the abandoned ID, so
+the jobs that read them, and FlareDB, can hold an entry under it (not tested: each job was checked
+on its own). The longer identity SQL behaves the same way.

@@ -7,10 +7,32 @@ use crate::components::relative_time::RelativeTime;
 use crate::components::live_toggle::LiveToggle;
 use crate::server::api::{get_all_events, EventRow};
 use crate::util::*;
-use leptos::reactive::owner::Owner;
 
-#[cfg(feature = "hydrate")]
 const MAX_EVENTS: usize = 200;
+
+/// `events` without repeats. The store can hold an event twice (after a crash), and the
+/// event tables are keyed by event id.
+pub(crate) fn unique_events(events: Vec<EventRow>) -> Vec<EventRow> {
+    let mut seen = std::collections::HashSet::new();
+    events
+        .into_iter()
+        .filter(|event| seen.insert(event.event_id.clone()))
+        .collect()
+}
+
+/// Adds the stored events the page asked for to the table, newest first. Events that
+/// arrived live while they were on their way keep their rows.
+fn merge_history(rows: &mut Vec<EventEntry>, history: Vec<EventRow>) {
+    let shown: std::collections::HashSet<String> = rows.iter().map(|(id, _, _)| id.clone()).collect();
+    rows.extend(
+        unique_events(history)
+            .into_iter()
+            .filter(|e| !shown.contains(&e.event_id))
+            .map(|e| (e.event_id.clone(), e, ArcRwSignal::new(false))),
+    );
+    rows.sort_by_cached_key(|(_, e, _)| std::cmp::Reverse(parse_timestamp(&e.event_time)));
+    rows.truncate(MAX_EVENTS);
+}
 
 pub fn event_type_label(et: &str) -> &'static str {
     match et {
@@ -34,7 +56,11 @@ pub fn event_type_class(et: &str) -> &'static str {
     }
 }
 
-type EventEntry = (String, RwSignal<EventRow>, RwSignal<bool>);
+/// A row of the table: its event id, the event, and whether it is still sliding in.
+///
+/// The flag is reference counted, so a row that leaves the table takes its state with
+/// it. The page runs for as long as it is open, so nothing may be kept per past event.
+type EventEntry = (String, EventRow, ArcRwSignal<bool>);
 
 #[component]
 pub fn EventListPage() -> impl IntoView {
@@ -47,7 +73,7 @@ pub fn EventListPage() -> impl IntoView {
         |_| get_all_events(None, None),
     );
 
-    let paused = RwSignal::new(true);
+    let paused = RwSignal::new(false);
     let rows: RwSignal<Vec<EventEntry>> = RwSignal::new(Vec::new());
     // Route-owned "initial fetch resolved" flag. Drives the skeleton/empty/table
     // switch from a signal instead of reading the `events` resource inside the view,
@@ -55,35 +81,21 @@ pub fn EventListPage() -> impl IntoView {
     // explanation of the late-resolving-Suspense leak).
     let loaded = RwSignal::new(false);
     let error: RwSignal<Option<String>> = RwSignal::new(None);
-    let owner = Owner::current().expect("component must have owner");
-
-    {
-        let owner = owner.clone();
-        Effect::new(move || {
-            match events.get() {
-                Some(Ok(result)) => {
-                    dev.query_stats.update(|s| s.extend(result.stats));
-                    let new_rows: Vec<EventEntry> = owner.with(|| {
-                        result.data
-                            .into_iter()
-                            .map(|e| {
-                                let eid = e.event_id.clone();
-                                (eid, RwSignal::new(e), RwSignal::new(false))
-                            })
-                            .collect()
-                    });
-                    rows.set(new_rows);
-                    error.set(None);
-                    loaded.set(true);
-                }
-                Some(Err(e)) => {
-                    error.set(Some(e.to_string()));
-                    loaded.set(true);
-                }
-                None => {}
+    Effect::new(move || {
+        match events.get() {
+            Some(Ok(result)) => {
+                dev.query_stats.update(|s| s.extend(result.stats));
+                rows.update(|rows| merge_history(rows, result.data));
+                error.set(None);
+                loaded.set(true);
             }
-        });
-    }
+            Some(Err(e)) => {
+                error.set(Some(e.to_string()));
+                loaded.set(true);
+            }
+            None => {}
+        }
+    });
 
     #[cfg(feature = "hydrate")]
     {
@@ -91,12 +103,13 @@ pub fn EventListPage() -> impl IntoView {
 
         let EventStream(event_signal) = expect_context::<EventStream>();
 
+        // The stream outlives the page, so it still holds the last visit's final event.
+        event_signal.set(None);
+
         let ws_handle = send_wrapper::SendWrapper::new(
             crate::websocket::subscribe_live_events(event_signal),
         );
         on_cleanup(move || ws_handle.disconnect());
-
-        let owner = owner.clone();
 
         Effect::new(move || {
             let Some(event) = event_signal.get() else { return };
@@ -117,19 +130,24 @@ pub fn EventListPage() -> impl IntoView {
                 country: event.country,
             };
 
-            owner.with(|| {
-                rows.update(|r| {
-                    r.insert(0, (eid, RwSignal::new(row), RwSignal::new(true)));
-                    if r.len() > MAX_EVENTS {
-                        r.truncate(MAX_EVENTS);
-                    }
-                });
+            rows.update(|r| {
+                // The stored events the page opened with may arrive live as well.
+                if r.iter().any(|(id, _, _)| *id == eid) {
+                    return;
+                }
+                r.insert(0, (eid, row, ArcRwSignal::new(true)));
+                if r.len() > MAX_EVENTS {
+                    r.truncate(MAX_EVENTS);
+                }
             });
         });
     }
 
+    // Its own memo, so that the table is not rebuilt for every event that arrives.
+    let empty = Memo::new(move |_| rows.with(Vec::is_empty));
+
     view! {
-        <Title text="Events — CDP Dashboard"/>
+        <Title text="Events — Arcstream"/>
         <div class="page-header-row">
             <div class="page-title-group">
                 <h2>"Events"</h2>
@@ -187,7 +205,7 @@ pub fn EventListPage() -> impl IntoView {
                     </table>
                 }.into_any();
             }
-            if rows.get().is_empty() {
+            if empty.get() {
                 return view! {
                     <div class="empty-state">
                         <svg class="empty-icon" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -196,7 +214,7 @@ pub fn EventListPage() -> impl IntoView {
                             <circle cx="24" cy="24" r="4" fill="currentColor" opacity="0.6"/>
                         </svg>
                         <p>"Waiting for events"</p>
-                        <span class="empty-sub">"Events stream here in real-time as users interact with your application."</span>
+                        <span class="empty-sub">"Events appear here as the demo's simulated visitors browse."</span>
                     </div>
                 }.into_any();
             }
@@ -229,10 +247,10 @@ pub fn EventListPage() -> impl IntoView {
 
 #[component]
 fn EventRowView(
-    event: RwSignal<EventRow>,
-    is_new: RwSignal<bool>,
+    event: EventRow,
+    is_new: ArcRwSignal<bool>,
 ) -> impl IntoView {
-    let e = event.get_untracked();
+    let e = event;
     let avatar_svg = marble_avatar_svg(&e.canonical_id, 22);
     let display_name = petname(&e.canonical_id);
     let nav_path = format!("/events/{}/{}/{}?t={}", e.tenant_id, e.canonical_id, e.event_id, &e.event_time[..10.min(e.event_time.len())]);
@@ -245,7 +263,10 @@ fn EventRowView(
 
     view! {
         <tr
-            class=move || if is_new.get() { "row-new" } else { "" }
+            class={
+                let is_new = is_new.clone();
+                move || if is_new.get() { "row-new" } else { "" }
+            }
             on:animationend=move |_| { is_new.set(false); }
             on:click=move |_| {
                 let nav = leptos_router::hooks::use_navigate();
@@ -271,5 +292,49 @@ fn EventRowView(
                 {cname}
             </td>
         </tr>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_arriving_after_live_rows_goes_beneath_them() {
+        let event = |id: &str, second: u32| -> EventRow {
+            serde_json::from_value(serde_json::json!({
+                "eventId": id, "eventType": "click", "tenantId": "t",
+                "eventTime": format!("2026-01-01 00:00:{second:02}.000"),
+                "canonicalId": "c", "anonymousId": "a", "userId": "", "pageUrl": "/",
+                "deviceType": "mobile", "browser": "Safari", "country": "AU"
+            }))
+            .expect("event")
+        };
+        let live = |e: EventRow| (e.event_id.clone(), e, ArcRwSignal::new(true));
+        let mut rows = vec![live(event("newest", 30)), live(event("both", 20))];
+        merge_history(&mut rows, vec![event("both", 20), event("older", 10), event("older", 10)]);
+        let ids: Vec<&str> = rows.iter().map(|(id, _, _)| id.as_str()).collect();
+        assert_eq!(ids, ["newest", "both", "older"]);
+
+        let mut rows = vec![live(event("kept", 59))];
+        let history = (0..MAX_EVENTS).map(|n| event(&n.to_string(), 1)).collect();
+        merge_history(&mut rows, history);
+        assert_eq!(rows.len(), MAX_EVENTS);
+        assert_eq!(rows[0].0, "kept");
+    }
+
+    #[test]
+    fn a_stored_event_held_twice_is_listed_once() {
+        let event = |id: &str| -> EventRow {
+            serde_json::from_value(serde_json::json!({
+                "eventId": id, "eventType": "click", "tenantId": "t", "eventTime": "2026-01-01 00:00:00.000",
+                "canonicalId": "c", "anonymousId": "a", "userId": "", "pageUrl": "/",
+                "deviceType": "mobile", "browser": "Safari", "country": "AU"
+            }))
+            .expect("event")
+        };
+        let unique = unique_events(vec![event("one"), event("one"), event("two")]);
+        let ids: Vec<&str> = unique.iter().map(|event| event.event_id.as_str()).collect();
+        assert_eq!(ids, ["one", "two"]);
     }
 }

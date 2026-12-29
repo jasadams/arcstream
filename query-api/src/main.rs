@@ -120,7 +120,6 @@ async fn main() {
         streaming::consumer::run(
             consumer_tx,
             &consumer_brokers,
-            &subscriptions.profiles_group_id,
             &subscriptions.profiles_topic,
         )
         .await;
@@ -132,7 +131,6 @@ async fn main() {
         streaming::event_consumer::run(
             event_consumer_tx,
             &event_consumer_brokers,
-            &subscriptions.events_group_id,
             &subscriptions.events_topic,
         )
         .await;
@@ -148,6 +146,7 @@ async fn main() {
     .data(flaredb.live.clone())
     .data(profile_tx)
     .data(event_tx)
+    .data(Arc::new(streaming::topic_feed::TopicFeeds::new(kafka_brokers.clone())))
     .limit_depth(5)
     .limit_complexity(1000)
     .finish();

@@ -1,3 +1,28 @@
+# Build and test
+
+## Dashboard
+
+```bash
+cd dashboard
+cargo test --locked --features ssr
+cargo check --locked --features ssr
+cargo check --locked --lib --features hydrate --target wasm32-unknown-unknown
+docker build -f ../docker/dashboard.Dockerfile --platform linux/amd64 ..
+```
+
+The dashboard includes the job SQL in `deploy/koral`, so its Docker build context is the
+repository root. Check page changes in a browser against a running pipeline.
+
+## Query API
+
+```bash
+cargo test --locked --manifest-path query-api/Cargo.toml
+```
+
+## Pipeline
+
+`deploy/koral/README.md` has the commands to run the stack and its crash test.
+
 # Agent tooling checks
 
 ## Stranded ticket reclamation tooling

@@ -53,6 +53,7 @@ pub fn UserDetailPage() -> impl IntoView {
         use std::rc::Rc;
         use std::cell::RefCell;
         use crate::websocket::{ProfileStream, EventStream, WsHandle};
+        use crate::components::event_list::unique_events;
 
         let (live_profile, set_live_profile) = signal(Option::<LiveProfile>::None);
         let (live_events, set_live_events) = signal(Vec::<TimelineEntry>::new());
@@ -65,7 +66,7 @@ pub fn UserDetailPage() -> impl IntoView {
 
         Effect::new(move || {
             if let Some(Ok(fetched)) = events.get() {
-                let entries: Vec<TimelineEntry> = fetched.into_iter().map(|e| {
+                let entries: Vec<TimelineEntry> = unique_events(fetched).into_iter().map(|e| {
                     let eid = e.event_id.clone();
                     (eid, RwSignal::new(e), RwSignal::new(false))
                 }).collect();
@@ -167,7 +168,7 @@ pub fn UserDetailPage() -> impl IntoView {
         }
     });
 
-    let page_title = move || format!("{} — CDP Dashboard", petname(&canonical_id()));
+    let page_title = move || format!("{} — Arcstream", petname(&canonical_id()));
 
     view! {
         <Title text=page_title/>

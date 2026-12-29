@@ -29,77 +29,48 @@ CREATE STATE TABLE user_bindings (
   PRIMARY KEY (tenant_id, user_id)
 ) PARTITION BY tenant_id;
 
--- Generate one candidate per input event in the projected producer. The fused
--- owner evaluates it once and carries the value through both dependent MERGEs.
--- A committed binding survives recovery; an uncommitted replay may generate a
--- fresh candidate, matching the existing Flink identity policy.
-CREATE VIEW identity_candidates AS
-SELECT e.event_id, e.event_type, e.tenant_id, e.event_time,
-  e.anonymous_id, e.user_id, e.session_id, e.page_url, e.referrer,
-  e.element_id, e.feature_name, e.device_type, e.browser, e.os,
-  e.country, e.properties, uuid() AS candidate_id
-FROM raw_events e;
+-- 1. Read each event with the ID its device already has, and a new ID in case it needs one.
+CREATE VIEW seen AS
+SELECT e.*, d.canonical_id AS device_id, uuid() AS new_id
+FROM raw_events e
+LEFT JOIN anonymous_bindings d
+  ON d.tenant_id = e.tenant_id AND d.anonymous_id = e.anonymous_id;
 
--- Capture the anonymous value before either state-table write.
-CREATE VIEW anonymous_before AS
-SELECT e.event_id, e.event_type, e.tenant_id, e.event_time,
-  e.anonymous_id, e.user_id, e.session_id, e.page_url, e.referrer,
-  e.element_id, e.feature_name, e.device_type, e.browser, e.os,
-  e.country, e.properties,
-  e.candidate_id AS candidate_id,
-  a.canonical_id AS prior_anonymous_id
-FROM identity_candidates e LEFT JOIN anonymous_bindings a
-ON a.tenant_id = e.tenant_id AND a.anonymous_id = e.anonymous_id;
+-- 2. The first time a user signs in, give them their device's ID, or the new one.
+CREATE VIEW signed_in AS
+MERGE INTO user_bindings AS u
+USING seen AS e
+ON u.tenant_id = e.tenant_id AND u.user_id = e.user_id
+WHEN NOT MATCHED AND e.user_id <> '' THEN
+  INSERT (tenant_id, user_id, canonical_id)
+  VALUES (e.tenant_id, e.user_id, COALESCE(e.device_id, e.new_id))
+RETURNING source AS event, new AS user_row;
 
--- A missing or empty user ID takes the no-action path and still returns source.
--- For an established user, MERGE's new row is the pre-existing binding.
-CREATE VIEW user_applied AS MERGE INTO user_bindings AS target
-USING anonymous_before AS source
-ON target.tenant_id = source.tenant_id AND target.user_id = source.user_id
-WHEN NOT MATCHED AND source.user_id IS NOT NULL AND source.user_id <> ''
-THEN INSERT (tenant_id, user_id, canonical_id)
-VALUES (source.tenant_id, source.user_id,
-  COALESCE(source.prior_anonymous_id, source.candidate_id))
-RETURNING source AS source, old AS old, new AS new, action AS action;
+-- 3. Choose the ID: the user's, else the device's, else the new one.
+CREATE VIEW resolved AS
+SELECT event, event.tenant_id AS tenant_id, event.anonymous_id AS anonymous_id,
+  event.device_id AS device_id, user_row.canonical_id AS user_id,
+  COALESCE(user_row.canonical_id, event.device_id, event.new_id) AS canonical_id
+FROM signed_in;
 
--- Keep the user binding from the first MERGE and the anonymous pre-write value.
--- User identity wins over a different anonymous identity, producing a directed
--- merge from the old anonymous ID to the established user ID.
-CREATE VIEW anonymous_decision AS
-SELECT r.source.event_id AS event_id, r.source.event_type AS event_type,
-  r.source.tenant_id AS tenant_id, r.source.event_time AS event_time,
-  r.source.anonymous_id AS anonymous_id, r.source.user_id AS user_id,
-  r.source.session_id AS session_id, r.source.page_url AS page_url,
-  r.source.referrer AS referrer, r.source.element_id AS element_id,
-  r.source.feature_name AS feature_name, r.source.device_type AS device_type,
-  r.source.browser AS browser, r.source.os AS os,
-  r.source.country AS country, r.source.properties AS properties,
-  r.source.prior_anonymous_id AS prior_anonymous_id,
-  r.new.canonical_id AS user_binding,
-  COALESCE(r.new.canonical_id, r.source.prior_anonymous_id,
-    r.source.candidate_id) AS chosen_id
-FROM user_applied r;
+-- 4. Remember that ID for the device.
+CREATE VIEW remembered AS
+MERGE INTO anonymous_bindings AS d
+USING resolved AS r
+ON d.tenant_id = r.tenant_id AND d.anonymous_id = r.anonymous_id
+WHEN MATCHED AND d.canonical_id <> r.canonical_id THEN
+  UPDATE SET canonical_id = r.canonical_id
+WHEN NOT MATCHED THEN
+  INSERT (tenant_id, anonymous_id, canonical_id)
+  VALUES (r.tenant_id, r.anonymous_id, r.canonical_id)
+RETURNING source AS r;
 
-CREATE VIEW anonymous_applied AS MERGE INTO anonymous_bindings AS target
-USING anonymous_decision AS source
-ON target.tenant_id = source.tenant_id
-  AND target.anonymous_id = source.anonymous_id
-WHEN MATCHED AND target.canonical_id <> source.chosen_id
-THEN UPDATE SET canonical_id = source.chosen_id
-WHEN NOT MATCHED THEN INSERT (tenant_id, anonymous_id, canonical_id)
-VALUES (source.tenant_id, source.anonymous_id, source.chosen_id)
-RETURNING source AS source, old AS old, new AS new, action AS action;
-
+-- 5. Publish the event with its ID. If the device had a different ID, record the merge.
 INSERT INTO identity_capture
-SELECT r.source.event_id, r.source.event_type, r.source.tenant_id,
-  r.source.event_time, r.new.canonical_id AS canonical_id,
-  r.source.anonymous_id, r.source.user_id, r.source.session_id,
-  r.source.page_url, r.source.referrer, r.source.element_id,
-  r.source.feature_name, r.source.device_type, r.source.browser,
-  r.source.os, r.source.country, r.source.properties,
-  CASE WHEN r.source.prior_anonymous_id IS NOT NULL
-      AND r.source.user_binding IS NOT NULL
-      AND r.source.prior_anonymous_id <> r.source.user_binding
-    THEN r.source.prior_anonymous_id ELSE CAST(NULL AS TEXT) END AS merge_old,
-  r.source.user_binding
-FROM anonymous_applied r;
+SELECT r.event.event_id, r.event.event_type, r.tenant_id, r.event.event_time,
+  r.canonical_id, r.anonymous_id, r.event.user_id, r.event.session_id,
+  r.event.page_url, r.event.referrer, r.event.element_id, r.event.feature_name,
+  r.event.device_type, r.event.browser, r.event.os, r.event.country, r.event.properties,
+  CASE WHEN r.device_id <> r.user_id THEN r.device_id END AS merge_old,
+  r.user_id AS user_binding
+FROM remembered;

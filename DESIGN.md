@@ -1,4 +1,4 @@
-# Design System — Arcstream CDP
+# Design System — Arcstream
 
 ## Product Context
 - **What this is:** A real-time Customer Data Platform reference architecture and live demo
@@ -20,7 +20,7 @@
 - **UI/Labels:** DM Sans (500, 600) at 11-13px with letter-spacing for uppercase labels
 - **Data/Tables:** Geist Mono (400, 500) with tabular-nums — aligned columns, honest numbers
 - **Code:** Geist Mono
-- **Loading:** Bunny Fonts CDN (`fonts.bunny.net`)
+- **Loading:** Satoshi from Fontshare's CDN (`api.fontshare.com`; Bunny Fonts does not carry it). DM Sans and Geist Mono from Bunny Fonts CDN (`fonts.bunny.net`). No font files in this repository.
 - **Scale:**
   - Hero: 28px / 700
   - Site title (header h1): 20px / 600
@@ -73,6 +73,10 @@ Grid-disciplined with narrative flow. The site guides visitors through a story: 
 
 Architecture first because that's why people visit. Renamed from Users/Stats to Profiles/Analytics for CDP-domain precision.
 
+**Brand:** the product is "Arcstream" in the header, page titles ("Profiles — Arcstream") and social metadata.
+
+**Footer (every page):** one muted, centred line, "Built with Kascada · Koral · FlareDB · Leptos", the three engines linking to their repositories.
+
 **Header:** Minimal bar — product name left, nav links + GitHub icon right. 14px padding, surface background, border-bottom.
 
 ### Route Structure
@@ -85,14 +89,35 @@ Architecture first because that's why people visit. Renamed from Users/Stats to 
 | `/profiles/:tenant/:id` | Profile Detail | Individual user timeline |
 
 ### Architecture Page (landing at `/`)
-1. **Live pulse bar** — 3 metrics (events/sec, total profiles, active sessions) in a horizontal row, each with a pulsing green dot proving the pipeline is alive
-2. **Hero block** — "Reference Architecture" badge, title, description, "Click any component to explore" hint
-3. **Interactive SVG diagram** — existing architecture diagram with particle animations (keep as-is, it's excellent)
+1. **Live pulse bar** — 3 metrics (events/sec, total profiles, total events) in a horizontal row, each with a pulsing green dot proving the pipeline is alive
+2. **Hero block** — "REFERENCE ARCHITECTURE" badge, title, description, "Click any component to explore" hint
+3. **Overview diagram** — interactive left-to-right SVG with particle animations (see Diagrams)
 4. **Install CTA** — "Run it yourself" label, curl command in monospace, copy button. Full-width card.
 5. **"See live data" link** — subtle prompt leading to Profiles page
-6. **Data Guarantees** — 4-column grid of guarantee cards
-7. **Tech Stack** — grid of technology cards
+6. **The engines** — three equal cards (stacked under 1000px) with an amber top border: name, role in Geist Mono amber, one-line pitch, three or four features (bold lead and short text), "View on GitHub". Directly under them the **proof strip**: three load-test figures styled like the pulse bar, without dots, and a small muted note. Promote only what sets an engine apart, never what every product of its kind does.
+7. **The rest of the stack** — event producer, Query API and dashboard cards
 8. **Design Decisions** — accordion/expandable list
+9. **Detailed Pipeline** — last on the page, with the second diagram (see Diagrams)
+
+The hero title says "Rust" once; after that only Kascada's "Pure Rust" feature does. Links to the engines' repositories are amber, visited or not.
+
+The share image (`dashboard/public/og-image.png`, 1200×630) shows the badge, the hero title and the overview diagram in the site's fonts and colours; regenerate it when either changes.
+
+### Diagrams
+Both share one look: a full-width card with a dotted background, near-black boxes with grey borders, Satoshi labels with Geist Mono sublabels, grey pipes with an amber dashed flow and amber particles, and amber for the open item. Details open in a card with an amber top border directly below the diagram. Items are keyboard focusable; Enter or Space opens and closes.
+
+- **Overview:** a straight left-to-right line of six boxes: Event Producer, Kascada, Koral (tall, listing its jobs), FlareDB, Query API and Dashboard. No other boxes, arrows or labels. Scrolls sideways inside its card on phones.
+- **Detailed Pipeline:** the producer, every Kascada topic, every Koral job, FlareDB, the Query API and the dashboard. Left to right with long names broken at the hyphen; below 1000px the same diagram turned on its side.
+  - The producer to unified-events, then FlareDB, the Query API and the dashboard, form one straight centre line. Sessions and profiles branch off unified-events, mirrored either side of it, and rejoin FlareDB from above and below (left and right on phones). Merges branches off identity-capture below the line (right on phones).
+  - Connections run at right angles with rounded corners. Branches split from one shared point. No line crosses another or passes behind a box; the live-update lines run round the outside. The legend's last entry is "Live updates".
+  - Topics are pills labelled "topic"; jobs are boxes labelled "job". The legend says which engine each belongs to. No colour coding.
+  - A grey dashed link with particles is the Query API reading a topic itself for live updates.
+  - Below 1000px details open as a bottom sheet (at most 70% of the screen height).
+  - A job shows its views and INSERT; its table declarations are under "Table setup", closed at first. Long SQL scrolls inside its own box.
+  - SQL colours, from the chart palette: keywords amber, types amethyst, functions cobalt, strings jade, numbers saffron, comments muted.
+  - A topic shows a live sample of its records as a table with a header row, labelled with its rate (up to 1 record a second), with the Live/Paused toggle. Exactly 6 one-line rows of 28px, newest on top, at a fixed height with no scrolling; narrow screens (under 600px) keep the 3 or 4 most useful columns. UUIDs show their first 8 characters, long values end in an ellipsis, empty values are a muted dash. Geist Mono, tabular numbers.
+  - A new record slides in at the top and the rest move down (350ms ease-out, transform only); the records already there on opening, resuming after a pause, and `prefers-reduced-motion` show no movement.
+  - A close button returns focus to the item.
 
 ### Live/Paused Toggle (Profiles + Events pages)
 - **Placement:** In the header row, next to the live indicator dot and page title
@@ -114,9 +139,9 @@ Architecture first because that's why people visit. Renamed from Users/Stats to 
 
 ### Analytics Page (`/analytics`)
 - **Header row:** "Live Analytics" title with pulsing green live dot on the left, time range selector (24h, 7d, 30d, 90d) on the right — same line
-- **Live callout:** Single-line accent-bordered status bar below the header. Left border 3px in `var(--accent)` (#D4944C), pulsing green dot, 13px DM Sans text, `var(--surface)` background. Content: "Showing live results from millions of rows — events stream through Redpanda, processed by Flink, delivered by Pinot in sub-second." Reads as a status indicator, not documentation.
+- **Live callout:** Single-line accent-bordered status bar below the header. Left border 3px in `var(--accent)` (#D4944C), pulsing green dot, 13px DM Sans text, `var(--surface)` background. Content: "Every chart is answered live by FlareDB, from events that came through Kascada and Koral seconds ago." Reads as a status indicator, not documentation.
 - **Metric cards row:** 5 cards in a horizontal row between the callout and charts. All values respond to the selected time range and animate with the odometer rolling-digit effect on change.
-  - **Users** — unique active users in period (DISTINCTCOUNTHLL on canonical_id)
+  - **Users** — unique active users in period (approximate distinct count of canonical_id)
   - **Sessions** — total sessions in period (COUNT from sessions table)
   - **Events** — total events processed in period (COUNT from events table)
   - **Avg Duration** — mean session length in seconds, formatted as "Xm Ys" (AVG of duration_sec)
@@ -129,7 +154,7 @@ Architecture first because that's why people visit. Renamed from Users/Stats to 
   - Grid: `grid-template-columns: repeat(5, 1fr)`, gap 12px. At mobile (<768px): 2 columns, last card spans full width
   - Hover: subtle border-color shift to `var(--accent-dim)`
 - **Odometer animation:** Reuse existing `RollingCounter` / `RollingDigit` components from `stats_bar.rs`. When time range changes, new values roll in digit-by-digit. Duration per digit: 400ms with ease-out easing, staggered 50ms per position for a cascade effect.
-- **Data source:** New `analyticsSummary(range: TimeRange!)` GraphQL query in the Query API. Returns `{ users: u64, sessions: u64, events: u64, avgDurationSec: f64, eventsPerSession: f64 }`. All computed from Pinot in a single `tokio::try_join!` of 4 queries (events/session derived server-side from events count / sessions count).
+- **Data source:** New `analyticsSummary(range: TimeRange!)` GraphQL query in the Query API. Returns `{ users: u64, sessions: u64, events: u64, avgDurationSec: f64, eventsPerSession: f64 }`. All computed from FlareDB in a single `tokio::try_join!` of 4 queries (events/session derived server-side from events count / sessions count).
 - **Chart grid:**
   - Events chart: full-width
   - Active Users + Sessions: 2-column pair
@@ -140,7 +165,6 @@ Architecture first because that's why people visit. Renamed from Users/Stats to 
 ### Grid
 - Single column at mobile (<768px)
 - 2-column pairs at desktop for chart cards
-- 4-column for guarantee cards (2-column at mobile)
 
 ### Border Radius
 - Cards/containers: 8px
@@ -176,4 +200,6 @@ Architecture first because that's why people visit. Renamed from Users/Stats to 
 | 2026-05-27 | Analytics page: 5 GA-style metric cards with odometer animation | Summary numbers at a glance before charts, emphasizes real-time nature |
 | 2026-05-27 | Analytics blurb: accent-border callout with live dot | Status indicator treatment instead of documentation paragraph |
 | 2026-05-27 | New analyticsSummary GraphQL query | Pre-aggregated totals per time range, not client-side timeseries summation |
+| 2026-12-29 | A detailed pipeline below the overview shows every topic and job, with details on click | Visitors can follow an event through each step |
+| 2026-12-29 | Satoshi from Fontshare | Bunny Fonts does not carry it |
 | 2026-05-28 | "Deep Spectrum" chart palette | Old palette had 4 amber variants and 2 greens that bled together; new 8-slot palette maximizes hue separation with rich saturated tones |

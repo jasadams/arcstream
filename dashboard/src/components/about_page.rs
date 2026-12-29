@@ -2,45 +2,63 @@ use leptos::prelude::*;
 use leptos_meta::Title;
 use leptos_router::components::A;
 use crate::app::Tick;
+use crate::components::engines::{Engine, ENGINES, FLAREDB, KASCADA, KORAL};
+use crate::components::pipeline::{focus_element, particles_svg, DiagramButton, DiagramDefs, Pipeline};
 use crate::components::stats_bar::RollingCounter;
 use crate::server::api::get_dashboard_stats;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ArchNode {
     Producer,
-    Redpanda,
-    Streamr,
-    LiveUpdates,
+    Kascada,
+    Koral,
     FlareDB,
-    NativeState,
     QueryApi,
     Dashboard,
 }
 
 impl ArchNode {
+    /// The id of its box in the diagram.
+    fn id(&self) -> &'static str {
+        match self {
+            Self::Producer => "arch-producer",
+            Self::Kascada => "arch-kascada",
+            Self::Koral => "arch-koral",
+            Self::FlareDB => "arch-flaredb",
+            Self::QueryApi => "arch-query-api",
+            Self::Dashboard => "arch-dashboard",
+        }
+    }
+
     fn title(&self) -> &'static str {
         match self {
             Self::Producer => "Event Producer",
-            Self::Redpanda => "Redpanda",
-            Self::Streamr => "Streamr",
-            Self::LiveUpdates => "Live Updates",
+            Self::Kascada => "Kascada",
+            Self::Koral => "Koral",
             Self::FlareDB => "FlareDB",
-            Self::NativeState => "Native State",
             Self::QueryApi => "Query API",
             Self::Dashboard => "Dashboard",
         }
     }
 
+    fn engine(&self) -> Option<&'static Engine> {
+        match self {
+            Self::Kascada => Some(&KASCADA),
+            Self::Koral => Some(&KORAL),
+            Self::FlareDB => Some(&FLAREDB),
+            Self::Producer | Self::QueryApi | Self::Dashboard => None,
+        }
+    }
+
+    /// What it does in Arcstream.
     fn description(&self) -> &'static str {
         match self {
             Self::Producer => "Generates simulated clickstream traffic for multiple tenants: page views, clicks, signups, logins and feature usage. Behavioral personas create different session lengths and return patterns.",
-            Self::Redpanda => "The Kafka-compatible event bus carries raw events, resolved events, profile changes, session summaries and the internal messages connecting native pipelines.",
-            Self::Streamr => "Native SQL pipelines resolve identities, maintain core profile metrics and emit completed session summaries. Arcstream owns schemas and business policies; Streamr executes SQL, state tables, event-time windows and checkpoints.",
-            Self::LiveUpdates => "Committed Kafka event and profile topics feed the Query API. WebSocket subscriptions notify browsers when new data arrives, so live views can refresh without periodic polling.",
-            Self::FlareDB => "The analytics backend serves events, profiles and completed sessions. It consumes the native pipeline outputs and answers the SQL queries used by the dashboard's GraphQL API.",
-            Self::NativeState => "Native operators retain tenant-scoped identity mappings, core profiles and session state in RocksDB. Persistent checkpoints retain state and source positions for recovery.",
-            Self::QueryApi => "The Rust GraphQL service reads FlareDB for profiles and analytics, consumes committed Kafka updates, and broadcasts live notifications to connected browsers.",
-            Self::Dashboard => "The interface you are viewing combines server-rendered HTML with Rust WASM hydration. Profiles, event streams and analytics use the same FlareDB backend and receive live update notifications.",
+            Self::Kascada => "The Kafka-compatible event log between every step. It carries raw events, identified events, identity merges, session summaries and profile updates.",
+            Self::Koral => "Five SQL jobs resolve identities, publish identified events, report merges, summarise sessions and maintain profiles.",
+            Self::FlareDB => "The analytics database. It loads identified events, profile updates and session summaries from Kascada and answers the SQL queries behind the Query API.",
+            Self::QueryApi => "The GraphQL service. It answers queries with SQL on FlareDB. For live updates it reads the unified-events and profile-updates topics itself and pushes new records to subscribed browsers over WebSockets, without waiting for FlareDB.",
+            Self::Dashboard => "The interface you are viewing combines server-rendered HTML with WebAssembly hydration. It gets its data from the Query API and subscribes to it for live updates.",
         }
     }
 
@@ -51,40 +69,17 @@ impl ArchNode {
                 ("Multiple Tenants", "Each event carries a tenant identifier through identity resolution and aggregation"),
                 ("Simulated Traffic", "The public demo uses generated data"),
             ],
-            Self::Redpanda => &[
-                ("Committed Records", "Native application consumers read committed transactional output"),
-                ("Dedicated Topics", "The native demo uses its own input, output and recovery topics"),
-                ("Ordered Input", "The MVP pipelines run with one partition and parallelism one"),
-            ],
-            Self::Streamr => &[
-                ("Identity Resolution", "Arcstream policy connects anonymous and known identifiers within each tenant"),
-                ("Profile Lifecycle", "Maintains event counters, calendar windows, activity and timeout state"),
-                ("Session Summaries", "Emits a completed summary when input progress passes the inactivity deadline"),
-                ("Application-owned Functions", "Business rules remain in Arcstream rather than the engine"),
-            ],
-            Self::LiveUpdates => &[
-                ("Events", "Resolved events feed the live event view"),
-                ("Profiles", "Complete profile after-images feed the subscription adapter"),
-                ("Notifications", "One server-side consumer broadcasts updates to connected viewers"),
-            ],
-            Self::FlareDB => &[
-                ("Three Tables", "Events, profiles and completed sessions support the demo's queries"),
-                ("Profile Upserts", "Profiles are keyed by tenant and canonical identity"),
-                ("SQL Analytics", "Aggregations and breakdowns are requested through the Query API"),
-            ],
-            Self::NativeState => &[
-                ("State Tables", "Native primary-key lookups read application state"),
-                ("RocksDB", "Disk-backed state uses explicit memory and row bounds"),
-                ("Persistent Checkpoints", "State and committed source positions support restart recovery"),
-            ],
+            Self::Kascada => KASCADA.features,
+            Self::Koral => KORAL.features,
+            Self::FlareDB => FLAREDB.features,
             Self::QueryApi => &[
                 ("Typed GraphQL", "Queries expose tenants, profiles, event histories and dashboard statistics"),
-                ("WebSocket Subscriptions", "Live event and profile notifications use graphql-transport-ws"),
-                ("Single Backend", "Every demo analytics request is served by FlareDB"),
+                ("WebSocket Subscriptions", "Live events, profile changes and the topic samples on this page use graphql-transport-ws"),
+                ("Single Backend", "Every demo analytics query is answered by FlareDB"),
             ],
             Self::Dashboard => &[
                 ("SSR + WASM", "Server-rendered pages hydrate for browser interactivity"),
-                ("Reactive Signals", "Rust signals update views as data arrives"),
+                ("Reactive Signals", "Signals update views as data arrives"),
                 ("Live or Paused", "Freeze profiles and events while inspecting them"),
             ],
         }
@@ -93,98 +88,83 @@ impl ArchNode {
 
 const DECISIONS: &[(&str, &str, &str)] = &[
     (
-        "Native SQL with application-owned policy",
-        "Keep engine execution and CDP business rules separate",
-        "Streamr provides native SQL, state tables, configurable storage and checkpoint recovery. Arcstream supplies schemas, tenant identity rules, rolling counters and lifecycle functions.",
+        "The pipeline is SQL",
+        "Every transformation is a Koral SQL file",
+        "Arcstream's rules live in the SQL files in deploy/koral, and Koral runs them, keeping state tables and event-time windows. Click a job in the detailed pipeline to read the SQL it runs.",
     ),
     (
-        "FlareDB for demo analytics",
+        "One job per step",
+        "Jobs share data only through Kascada topics",
+        "Each Koral job runs in its own container and checkpoints to its own volume, so one can be restarted without restarting the others.",
+    ),
+    (
+        "FlareDB for analytics",
         "One backend for profiles, events and session queries",
-        "The Query API reads the three FlareDB tables through SQL. The dashboard uses this same backend for every viewer, including browsers carrying older backend-selection cookies.",
+        "The Query API reads FlareDB's three tables with SQL. Profiles are upserted by tenant and canonical ID, so a query sees each user's latest version.",
     ),
     (
-        "Explicit clock policy",
-        "Source event time governs replay and live processing",
-        "Both replay and live processing use original source event time with a five-second disorder watermark. Native calendar aggregates update retained metrics as source time progresses; SESSION publishes completed windows. Elapsed wall time alone does not close an idle stream.",
+        "At-least-once delivery",
+        "A crash can repeat events; nothing hides that",
+        "After a restart a job continues from its last checkpoint, so some events reach unified-events twice. Profiles then count them twice, FlareDB's events table keeps both copies, and a session summary can be published more than once.",
     ),
     (
-        "Committed streaming output",
-        "Transactions and checkpoints support restart continuity",
-        "Each native Kafka sink commits its own output transaction and consumers read committed records. Checkpoints retain source positions and state. This does not create one transaction across all output topics or analytics storage.",
-    ),
-    (
-        "GraphQL subscriptions",
-        "Stream notifications to connected browsers",
-        "The Query API broadcasts committed event and profile updates over WebSockets. Views can refresh as updates arrive, and viewers can pause the live tables while inspecting them.",
+        "Live updates from the topics",
+        "New data reaches browsers without waiting for a query",
+        "The Query API reads unified-events and profile-updates itself and pushes them to subscribed browsers over WebSockets. Live tables can be paused while you inspect them.",
     ),
 ];
 
-const TECH_STACK: &[(&str, &str, &str)] = &[
-    ("Rust", "Application Services", "Event producer, business functions, Query API and dashboard"),
-    ("Streamr", "Stateful Streaming", "Native SQL, state tables, event-time timers and checkpoints"),
-    ("Redpanda", "Event Bus", "Kafka-compatible input, output and transaction recovery topics"),
-    ("RocksDB", "Native State", "Disk-backed identity, profile and native session state"),
-    ("FlareDB", "Analytics", "SQL over events, profiles and completed sessions"),
-    ("Leptos", "Frontend Framework", "Rust SSR, WASM hydration and reactive signals"),
-    ("GraphQL", "API Layer", "Typed queries and WebSocket subscriptions"),
+const REST_OF_STACK: &[(&str, &str)] = &[
+    ("Event Producer", "tokio"),
+    ("Query API", "axum, async-graphql"),
+    ("Dashboard", "Leptos, server-rendered then WebAssembly in the browser"),
 ];
 
-const P1: &str = "M140,155 L185,155";
-const P2: &str = "M305,155 L350,155";
-const P3: &str = "M495,120 C525,120 525,72 550,72";
-const P4: &str = "M495,155 L550,155";
-const P5: &str = "M495,195 C525,195 525,242 550,242";
-const P6: &str = "M680,72 C710,72 710,115 730,115";
-const P7: &str = "M680,155 C710,155 710,115 730,115";
-const P8: &str = "M860,115 L910,115";
+/// Measured in the 90-day load test.
+const PROOF: &[(&str, &str)] = &[
+    ("123 million", "events through the whole pipeline in our 90-day load test"),
+    ("81,000", "events a second, loaded and acknowledged"),
+    ("1", "Mac running all of it"),
+];
 
-const DEFS_SVG: &str = concat!(
-    r#"<pattern id="arch-dots" width="24" height="24" patternUnits="userSpaceOnUse">"#,
-    r#"<circle cx="12" cy="12" r="0.6" fill="rgba(255,255,255,0.04)"/>"#,
-    r#"</pattern>"#,
-    r#"<filter id="particle-glow" x="-200%" y="-200%" width="500%" height="500%">"#,
-    r#"<feGaussianBlur in="SourceGraphic" stdDeviation="2" result="blur"/>"#,
-    r#"<feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>"#,
-    r#"</filter>"#,
-);
+const P1: &str = "M140,155 L190,155";
+const P2: &str = "M310,155 L360,155";
+const P3: &str = "M505,155 L555,155";
+const P4: &str = "M685,155 L735,155";
+const P5: &str = "M865,155 L915,155";
 
-fn particles_svg() -> String {
-    let paths: &[(&str, f64, usize)] = &[
-        (P1, 1.8, 2),
-        (P2, 1.8, 2),
-        (P3, 2.5, 3),
-        (P4, 2.0, 2),
-        (P5, 2.5, 3),
-        (P6, 2.5, 3),
-        (P7, 2.5, 3),
-        (P8, 1.8, 2),
-    ];
-    let mut svg = String::with_capacity(4096);
-    for (path, dur, count) in paths {
-        for i in 0..*count {
-            let delay = -(dur * i as f64 / *count as f64);
-            let r = if i % 2 == 0 { 3 } else { 2 };
-            let op = if i == 0 { "0.9" } else { "0.5" };
-            svg.push_str(&format!(
-                r##"<circle r="{r}" fill="#D4944C" filter="url(#particle-glow)">"##
-            ));
-            svg.push_str(&format!(
-                r##"<animateMotion dur="{dur}s" repeatCount="indefinite" begin="{delay:.1}s" path="{path}"/>"##
-            ));
-            svg.push_str(&format!(
-                r##"<animate attributeName="opacity" values="0;{op};{op};0" keyTimes="0;0.1;0.9;1" dur="{dur}s" repeatCount="indefinite" begin="{delay:.1}s"/>"##
-            ));
-            svg.push_str("</circle>");
-        }
+fn overview_particles() -> String {
+    particles_svg([P1, P2, P3, P4, P5].map(|path| (path, 1.8, 2)))
+}
+
+fn capitalised(text: &str) -> String {
+    let mut rest = text.chars();
+    rest.next().into_iter().flat_map(char::to_uppercase).chain(rest).collect()
+}
+
+#[component]
+fn OverviewBox(
+    node: ArchNode,
+    active: RwSignal<Option<ArchNode>>,
+    on_toggle: Callback<ArchNode>,
+    children: Children,
+) -> impl IntoView {
+    view! {
+        <DiagramButton
+            id=node.id().to_owned()
+            label=node.title().to_owned()
+            controls="arch-detail"
+            open=Signal::derive(move || active.get() == Some(node))
+            on_toggle=Callback::new(move |()| on_toggle.run(node))
+            children=children />
     }
-    svg
 }
 
 #[component]
 pub fn AboutPage() -> impl IntoView {
     let active = RwSignal::new(None::<ArchNode>);
     let expanded = RwSignal::new(None::<usize>);
-    let particles = particles_svg();
+    let particles = overview_particles();
 
     // Live Pulse Bar: periodic stats refresh using Tick context
     let tick = use_context::<Tick>();
@@ -245,9 +225,21 @@ pub fn AboutPage() -> impl IntoView {
         }
     });
 
+    // The box that opened the details, to give the keyboard back to on close.
+    let opener = StoredValue::new("");
+    let toggle = Callback::new(move |node: ArchNode| {
+        opener.set_value(node.id());
+        active.update(|a| *a = if *a == Some(node) { None } else { Some(node) })
+    });
+    let close = move || {
+        active.set(None);
+        opener.with_value(|id| focus_element(id));
+    };
+
     view! {
-        <Title text="Architecture — CDP Dashboard"/>
+        <Title text="Architecture — Arcstream"/>
         <div class="about-page">
+            <DiagramDefs />
             <div class="pulse-bar">
                 <div class="pulse-metric">
                     <span class="pulse-dot"></span>
@@ -285,120 +277,89 @@ pub fn AboutPage() -> impl IntoView {
             </div>
 
             <div class="about-hero">
-                <span class="about-badge">"Reference Architecture"</span>
-                <h2 class="about-title">"Real-time Customer Data Platform"</h2>
+                <span class="about-badge">"REFERENCE ARCHITECTURE"</span>
+                <h2 class="about-title">"A real-time customer data platform, built entirely in Rust"</h2>
                 <p class="about-desc">
-                    "From raw clickstream events to live profiles and dashboards. "
-                    "Identity resolution, sessionization, and profile aggregation "
-                    "powered by native Streamr SQL and FlareDB."
+                    "Kascada carries the events, Koral transforms them in plain SQL, and FlareDB "
+                    "answers the queries. No JVM, no ZooKeeper, no cluster to babysit. Click around: "
+                    "everything here is running live."
                 </p>
                 <p class="about-hint">"Click any component to explore"</p>
             </div>
 
             <div class="about-diagram">
-                <svg viewBox="0 0 1060 290" class="arch-svg">
-                    <defs inner_html=DEFS_SVG />
-                    <rect width="1060" height="290" fill="url(#arch-dots)" />
+                <svg viewBox="0 45 1060 220" class="arch-svg">
+                    <rect y="45" width="1060" height="220" fill="url(#arch-dots)" />
 
                     <path d=P1 class="pipe-base" />
                     <path d=P2 class="pipe-base" />
                     <path d=P3 class="pipe-base" />
                     <path d=P4 class="pipe-base" />
                     <path d=P5 class="pipe-base" />
-                    <path d=P6 class="pipe-base" />
-                    <path d=P7 class="pipe-base" />
-                    <path d=P8 class="pipe-base" />
 
                     <path d=P1 class="pipe-flow" />
                     <path d=P2 class="pipe-flow" />
                     <path d=P3 class="pipe-flow" />
                     <path d=P4 class="pipe-flow" />
                     <path d=P5 class="pipe-flow" />
-                    <path d=P6 class="pipe-flow" />
-                    <path d=P7 class="pipe-flow" />
-                    <path d=P8 class="pipe-flow" />
 
                     <g inner_html=particles.clone() style="pointer-events:none" />
 
-                    <g class="arch-node"
-                       class:active=move || active.get() == Some(ArchNode::Producer)
-                       on:click=move |_| active.update(|a| *a = if *a == Some(ArchNode::Producer) { None } else { Some(ArchNode::Producer) })>
+                    <OverviewBox node=ArchNode::Producer active on_toggle=toggle>
                         <rect x="15" y="130" width="125" height="50" rx="8" class="arch-rect" />
                         <text x="77" y="152" class="arch-label">"Event Producer"</text>
-                        <text x="77" y="168" class="arch-sublabel">"Rust, tokio"</text>
-                    </g>
+                        <text x="77" y="168" class="arch-sublabel">"Simulated traffic"</text>
+                    </OverviewBox>
 
-                    <g class="arch-node"
-                       class:active=move || active.get() == Some(ArchNode::Redpanda)
-                       on:click=move |_| active.update(|a| *a = if *a == Some(ArchNode::Redpanda) { None } else { Some(ArchNode::Redpanda) })>
-                        <rect x="185" y="130" width="120" height="50" rx="8" class="arch-rect" />
-                        <text x="245" y="152" class="arch-label">"Redpanda"</text>
-                        <text x="245" y="168" class="arch-sublabel">"Kafka-compatible"</text>
-                    </g>
+                    <OverviewBox node=ArchNode::Kascada active on_toggle=toggle>
+                        <rect x="190" y="130" width="120" height="50" rx="8" class="arch-rect" />
+                        <text x="250" y="152" class="arch-label">"Kascada"</text>
+                        <text x="250" y="168" class="arch-sublabel">"Kafka-compatible"</text>
+                    </OverviewBox>
 
-                    <g class="arch-node"
-                       class:active=move || active.get() == Some(ArchNode::Streamr)
-                       on:click=move |_| active.update(|a| *a = if *a == Some(ArchNode::Streamr) { None } else { Some(ArchNode::Streamr) })>
-                        <rect x="350" y="75" width="145" height="160" rx="8" class="arch-rect" />
-                        <text x="422" y="98" class="arch-label">"Streamr"</text>
-                        <line x1="368" y1="108" x2="477" y2="108" class="arch-divider" />
-                        <text x="422" y="127" class="arch-job">"Identity Resolution"</text>
-                        <text x="422" y="147" class="arch-job">"Profile Updater"</text>
-                        <text x="422" y="167" class="arch-job">"Sessionization"</text>
-                        <text x="422" y="187" class="arch-job">"Lifecycle Timers"</text>
-                    </g>
+                    <OverviewBox node=ArchNode::Koral active on_toggle=toggle>
+                        <rect x="360" y="75" width="145" height="160" rx="8" class="arch-rect" />
+                        <text x="432" y="98" class="arch-label">"Koral"</text>
+                        <line x1="378" y1="108" x2="487" y2="108" class="arch-divider" />
+                        <text x="432" y="129" class="arch-job">"Identity Resolution"</text>
+                        <text x="432" y="150" class="arch-job">"Unified Events"</text>
+                        <text x="432" y="171" class="arch-job">"Identity Merges"</text>
+                        <text x="432" y="192" class="arch-job">"Sessionization"</text>
+                        <text x="432" y="213" class="arch-job">"Profile Updater"</text>
+                    </OverviewBox>
 
-                    <g class="arch-node"
-                       class:active=move || active.get() == Some(ArchNode::LiveUpdates)
-                       on:click=move |_| active.update(|a| *a = if *a == Some(ArchNode::LiveUpdates) { None } else { Some(ArchNode::LiveUpdates) })>
-                        <rect x="550" y="47" width="130" height="50" rx="8" class="arch-rect" />
-                        <text x="615" y="69" class="arch-label">"Live Updates"</text>
-                        <text x="615" y="85" class="arch-sublabel">"Committed Kafka"</text>
-                    </g>
+                    <OverviewBox node=ArchNode::FlareDB active on_toggle=toggle>
+                        <rect x="555" y="130" width="130" height="50" rx="8" class="arch-rect" />
+                        <text x="620" y="152" class="arch-label">"FlareDB"</text>
+                        <text x="620" y="168" class="arch-sublabel">"Star-tree OLAP"</text>
+                    </OverviewBox>
 
-                    <g class="arch-node"
-                       class:active=move || active.get() == Some(ArchNode::FlareDB)
-                       on:click=move |_| active.update(|a| *a = if *a == Some(ArchNode::FlareDB) { None } else { Some(ArchNode::FlareDB) })>
-                        <rect x="550" y="130" width="130" height="50" rx="8" class="arch-rect" />
-                        <text x="615" y="152" class="arch-label">"FlareDB"</text>
-                        <text x="615" y="168" class="arch-sublabel">"SQL analytics"</text>
-                    </g>
+                    <OverviewBox node=ArchNode::QueryApi active on_toggle=toggle>
+                        <rect x="735" y="130" width="130" height="50" rx="8" class="arch-rect" />
+                        <text x="800" y="152" class="arch-label">"Query API"</text>
+                        <text x="800" y="168" class="arch-sublabel">"GraphQL + WS"</text>
+                    </OverviewBox>
 
-                    <g class="arch-node"
-                       class:active=move || active.get() == Some(ArchNode::NativeState)
-                       on:click=move |_| active.update(|a| *a = if *a == Some(ArchNode::NativeState) { None } else { Some(ArchNode::NativeState) })>
-                        <rect x="550" y="217" width="130" height="50" rx="8" class="arch-rect" />
-                        <text x="615" y="239" class="arch-label">"Native State"</text>
-                        <text x="615" y="255" class="arch-sublabel">"RocksDB + checkpoints"</text>
-                    </g>
-
-                    <g class="arch-node"
-                       class:active=move || active.get() == Some(ArchNode::QueryApi)
-                       on:click=move |_| active.update(|a| *a = if *a == Some(ArchNode::QueryApi) { None } else { Some(ArchNode::QueryApi) })>
-                        <rect x="730" y="90" width="130" height="50" rx="8" class="arch-rect" />
-                        <text x="795" y="112" class="arch-label">"Query API"</text>
-                        <text x="795" y="128" class="arch-sublabel">"GraphQL + WS"</text>
-                    </g>
-
-                    <g class="arch-node"
-                       class:active=move || active.get() == Some(ArchNode::Dashboard)
-                       on:click=move |_| active.update(|a| *a = if *a == Some(ArchNode::Dashboard) { None } else { Some(ArchNode::Dashboard) })>
-                        <rect x="910" y="90" width="130" height="50" rx="8" class="arch-rect" />
-                        <text x="975" y="112" class="arch-label">"Dashboard"</text>
-                        <text x="975" y="128" class="arch-sublabel">"Leptos SSR+WASM"</text>
-                    </g>
+                    <OverviewBox node=ArchNode::Dashboard active on_toggle=toggle>
+                        <rect x="915" y="130" width="130" height="50" rx="8" class="arch-rect" />
+                        <text x="980" y="152" class="arch-label">"Dashboard"</text>
+                        <text x="980" y="168" class="arch-sublabel">"Leptos + WASM"</text>
+                    </OverviewBox>
                 </svg>
             </div>
 
+            <div id="arch-detail">
             {move || active.get().map(|node| view! {
                 <div class="node-detail">
                     <div class="node-detail-header">
                         <div>
                             <h3 class="node-detail-title">{node.title()}</h3>
-                            <p class="node-detail-desc">{node.description()}</p>
+                            <p class="node-detail-desc">
+                                {node.engine().map_or(node.description(), |engine| engine.pitch)}
+                            </p>
                         </div>
-                        <button class="node-detail-close"
-                                on:click=move |_| active.set(None)>
+                        <button class="node-detail-close" aria-label="Close details"
+                                on:click=move |_| close()>
                             "\u{2715}"
                         </button>
                     </div>
@@ -406,12 +367,18 @@ pub fn AboutPage() -> impl IntoView {
                         {node.points().iter().map(|(t, d)| view! {
                             <div class="detail-point">
                                 <div class="detail-point-title">{*t}</div>
-                                <div class="detail-point-text">{*d}</div>
+                                <div class="detail-point-text">{capitalised(d)}</div>
                             </div>
                         }).collect::<Vec<_>>()}
                     </div>
+                    {node.engine().map(|_| view! {
+                        <p class="node-detail-role">
+                            <strong>"In Arcstream: "</strong>{node.description()}
+                        </p>
+                    })}
                 </div>
             })}
+            </div>
 
             <div class="install-section">
                 <span class="install-label">"Run it yourself"</span>
@@ -429,12 +396,12 @@ pub fn AboutPage() -> impl IntoView {
                                             let clipboard = window.navigator().clipboard();
                                             let _ = clipboard.write_text(cmd);
                                             copied.set(true);
-                                            let cb = Closure::once(move || { copied.set(false); });
+                                            // Freed once it has run.
+                                            let cb = Closure::once_into_js(move || { copied.set(false); });
                                             let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(
-                                                cb.as_ref().unchecked_ref(),
+                                                cb.unchecked_ref(),
                                                 2_000,
                                             );
-                                            cb.forget();
                                         }
                                     }
                                 }>
@@ -449,34 +416,42 @@ pub fn AboutPage() -> impl IntoView {
             </div>
 
             <div class="about-section">
-                <h2>"Processing Behavior"</h2>
-                <div class="guarantee-grid">
-                    <div class="guarantee-card">
-                        <div class="guarantee-title">"Committed Kafka Output"</div>
-                        <div class="guarantee-text">"Each native sink commits transactions; application consumers read committed records."</div>
-                    </div>
-                    <div class="guarantee-card">
-                        <div class="guarantee-title">"Tenant-scoped Identity"</div>
-                        <div class="guarantee-text">"Native state tables retain identity mappings according to Arcstream tenant and identity policies."</div>
-                    </div>
-                    <div class="guarantee-card">
-                        <div class="guarantee-title">"Explicit Event Clocks"</div>
-                        <div class="guarantee-text">"Replay and live processing preserve source event timestamps and the configured five-second watermark; native windows close when event time advances."</div>
-                    </div>
-                    <div class="guarantee-card">
-                        <div class="guarantee-title">"Checkpoint Recovery"</div>
-                        <div class="guarantee-text">"Native state and source positions are checkpointed to persistent storage for restart recovery."</div>
-                    </div>
+                <h2>"The engines"</h2>
+                <div class="engine-grid">
+                    {ENGINES.iter().map(|engine| view! {
+                        <div class="engine-card">
+                            <h3 class="engine-name">{engine.name}</h3>
+                            <div class="engine-role">{engine.role}</div>
+                            <p class="engine-pitch">{engine.pitch}</p>
+                            <ul class="engine-features">
+                                {engine.features.iter().map(|(lead, text)| view! {
+                                    <li><strong>{*lead}</strong>": "{*text}</li>
+                                }).collect::<Vec<_>>()}
+                            </ul>
+                            <a class="engine-link" href=engine.url target="_blank" rel="noopener">"View on GitHub"</a>
+                        </div>
+                    }).collect::<Vec<_>>()}
                 </div>
+                <div class="pulse-bar proof-strip">
+                    {PROOF.iter().map(|(figure, label)| view! {
+                        <div class="pulse-metric">
+                            <span class="pulse-value">{*figure}</span>
+                            <span class="pulse-label">{*label}</span>
+                        </div>
+                    }).collect::<Vec<_>>()}
+                </div>
+                <p class="proof-note">
+                    "Generated traffic: 123,362,121 events over 90 simulated days, loaded in "
+                    "25 minutes. Processing carried on after loading."
+                </p>
             </div>
 
             <div class="about-section">
-                <h2>"Tech Stack"</h2>
+                <h2>"The rest of the stack"</h2>
                 <div class="tech-grid">
-                    {TECH_STACK.iter().map(|(name, role, detail)| view! {
+                    {REST_OF_STACK.iter().map(|(name, detail)| view! {
                         <div class="tech-card">
                             <div class="tech-name">{*name}</div>
-                            <div class="tech-role">{*role}</div>
                             <div class="tech-detail">{*detail}</div>
                         </div>
                     }).collect::<Vec<_>>()}
@@ -508,6 +483,22 @@ pub fn AboutPage() -> impl IntoView {
                     }).collect::<Vec<_>>()}
                 </div>
             </div>
+
+            <div class="about-section">
+                <h2>"Detailed Pipeline"</h2>
+                <Pipeline />
+            </div>
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_feature_under_its_heading_starts_with_a_capital() {
+        assert_eq!(capitalised("pre-aggregates data"), "Pre-aggregates data");
+        assert_eq!(capitalised("MERGE ... RETURNING"), "MERGE ... RETURNING");
     }
 }

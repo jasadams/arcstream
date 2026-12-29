@@ -7,8 +7,10 @@ RUN rustup target add x86_64-unknown-linux-musl wasm32-unknown-unknown && \
 RUN wget -qO- https://github.com/trunk-rs/trunk/releases/download/v0.21.14/trunk-x86_64-unknown-linux-gnu.tar.gz \
     | tar -xzf - -C /usr/local/bin && chmod +x /usr/local/bin/trunk
 
-WORKDIR /app
+# The architecture page includes the job SQL from deploy/koral at build time.
+WORKDIR /app/dashboard
 COPY dashboard/ .
+COPY deploy/koral /app/deploy/koral
 
 # Build server binary (static musl)
 ENV CC_x86_64_unknown_linux_musl=musl-gcc
@@ -31,7 +33,7 @@ RUN mkdir -p /site/pkg && \
     if [ -d public ] && [ "$(ls -A public 2>/dev/null)" ]; then cp -r public/* /site/; fi
 
 FROM scratch
-COPY --from=builder /app/target/x86_64-unknown-linux-musl/release/dashboard-server /dashboard-server
+COPY --from=builder /app/dashboard/target/x86_64-unknown-linux-musl/release/dashboard-server /dashboard-server
 COPY --from=builder /site/ /site/
 ENV LEPTOS_SITE_ROOT=/site
 ENV LEPTOS_SITE_PKG_DIR=pkg

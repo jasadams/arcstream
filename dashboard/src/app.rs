@@ -1,12 +1,12 @@
 use std::collections::HashMap;
 use leptos::prelude::*;
-use leptos::reactive::owner::Owner;
 use leptos_meta::*;
 use leptos_router::components::*;
 use leptos_router::path;
 use leptos_router::SsrMode;
 use crate::components::about_page::AboutPage;
 use crate::util::SVG_GITHUB;
+use crate::components::engines::ENGINES;
 use crate::components::event_list::EventListPage;
 use crate::components::user_list::UserListPage;
 use crate::components::user_detail::UserDetailPage;
@@ -21,23 +21,29 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
             <head>
                 <meta charset="utf-8"/>
                 <meta name="viewport" content="width=device-width, initial-scale=1"/>
-                <meta name="description" content="Real-time Customer Data Platform reference architecture. Redpanda, Streamr and FlareDB power the live demo."/>
-                <meta property="og:title" content="Arcstream CDP"/>
-                <meta property="og:description" content="Real-time Customer Data Platform reference architecture. Every piece real, running live."/>
+                <meta name="description" content="A real-time customer data platform built entirely in Rust: Kascada for streaming, Koral for SQL stream processing, FlareDB for analytics. Running live."/>
+                <meta property="og:title" content="Arcstream"/>
+                <meta property="og:description" content="A real-time customer data platform built entirely in Rust: Kascada for streaming, Koral for SQL stream processing, FlareDB for analytics. Running live."/>
                 <meta property="og:type" content="website"/>
                 <meta property="og:url" content="https://cdp.alytic.com.au"/>
                 <meta property="og:image" content="https://cdp.alytic.com.au/og-image.png"/>
                 <meta property="og:image:width" content="1200"/>
                 <meta property="og:image:height" content="630"/>
                 <meta name="twitter:card" content="summary_large_image"/>
-                <meta name="twitter:title" content="Arcstream CDP"/>
-                <meta name="twitter:description" content="Real-time Customer Data Platform reference architecture. Every piece real, running live."/>
+                <meta name="twitter:title" content="Arcstream"/>
+                <meta name="twitter:description" content="A real-time customer data platform built entirely in Rust: Kascada for streaming, Koral for SQL stream processing, FlareDB for analytics. Running live."/>
                 <meta name="twitter:image" content="https://cdp.alytic.com.au/og-image.png"/>
                 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%23111115'/><circle cx='16' cy='16' r='6' fill='%23D4944C'/></svg>"/>
-                <title>"CDP Dashboard"</title>
                 <link rel="preconnect" href="https://fonts.bunny.net"/>
-                <link href="https://fonts.bunny.net/css?family=satoshi:400,500,600,700|dm-sans:400,500,600|geist-mono:400,500&display=swap" rel="stylesheet"/>
-                <script defer data-key="eyJzIjoiZjE0ZDNiYmM0MDFmZWZhNSIsInciOiJ3b3Jrc3BhY2UtOTlmMjRkMDUtNjczZDI1YjgiLCJkIjpbImNkcC5hbHl0aWMuY29tLmF1IiwibG9jYWxob3N0Il19.Y1cUg_xGMFvQ2IpMn4iesVBke9ODdaD11geqGMf2UYU" src="https://analytics.kyomi.ai/k.js"></script>
+                <link href="https://fonts.bunny.net/css?family=dm-sans:400,500,600|geist-mono:400,500&display=swap" rel="stylesheet"/>
+                <link href="https://api.fontshare.com/v2/css?f[]=satoshi@600,700&display=swap" rel="stylesheet"/>
+                // KYOMI_ANALYTICS_KEY, read by the server, is the Kyomi Analytics site to
+                // report visits to. Unset or empty, the page loads no tracker.
+                {
+                    std::env::var("KYOMI_ANALYTICS_KEY").ok().filter(|key| !key.is_empty()).map(|key| view! {
+                        <script defer data-key=key src="https://analytics.kyomi.ai/k.js"></script>
+                    })
+                }
                 {
                     std::env::var("DEV_PANEL").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true")).then(|| view! {
                         <meta name="dev-panel" content="1"/>
@@ -58,7 +64,9 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
 pub struct Tick(pub ReadSignal<u64>);
 
 pub type ProfileKey = (String, String);
-pub type UserRow = (ProfileKey, RwSignal<UserProfile>, RwSignal<bool>);
+/// A row of the profiles table. Its state is reference counted, so a row that leaves the
+/// table takes it along: nothing may be kept per past update.
+pub type UserRow = (ProfileKey, ArcRwSignal<UserProfile>, ArcRwSignal<bool>);
 
 /// Whether the dev panel feature is available (controlled by `DEV_PANEL` env var).
 /// Uses a signal so SSR and WASM both start with `false` (no hydration mismatch),
@@ -76,10 +84,9 @@ pub struct DevMode {
 pub struct UserListCache {
     pub page: RwSignal<u32>,
     pub rows: RwSignal<Vec<UserRow>>,
-    pub lookup: StoredValue<HashMap<ProfileKey, RwSignal<UserProfile>>>,
+    pub lookup: StoredValue<HashMap<ProfileKey, ArcRwSignal<UserProfile>>>,
     pub last_fetched_page: StoredValue<Option<u32>>,
     pub total: RwSignal<Option<u64>>,
-    pub owner: StoredValue<Owner>,
 }
 
 #[component]
@@ -89,14 +96,12 @@ pub fn App() -> impl IntoView {
     let (tick, _set_tick) = signal(0u64);
     provide_context(Tick(tick));
 
-    let app_owner = Owner::current().expect("App must have owner");
     provide_context(UserListCache {
         page: RwSignal::new(0),
         rows: RwSignal::new(Vec::new()),
         lookup: StoredValue::new(HashMap::new()),
         last_fetched_page: StoredValue::new(None),
         total: RwSignal::new(None),
-        owner: StoredValue::new(app_owner),
     });
 
     let dev_panel_available = RwSignal::new(false);
@@ -157,16 +162,17 @@ pub fn App() -> impl IntoView {
     }
 
     view! {
+        // Each page sets its own title; this is for the ones that do not.
+        <Title text="Arcstream"/>
         <Router>
             <a class="skip-link" href="#main">"Skip to content"</a>
             <header>
-                <h1>"CDP Dashboard"</h1>
+                <h1>"Arcstream"</h1>
                 <nav>
                     <A href="/">"Architecture"</A>
                     <A href="/profiles">"Profiles"</A>
                     <A href="/events">"Events"</A>
                     <A href="/analytics">"Analytics"</A>
-                    <BackendIndicator />
                     <DevModeToggle />
                     <a href="https://github.com/jasadams/arcstream" target="_blank" rel="noopener" class="github-link" inner_html=SVG_GITHUB></a>
                 </nav>
@@ -182,6 +188,13 @@ pub fn App() -> impl IntoView {
                     <Route path=path!("/profiles/:tenant/:id") view=UserDetailPage ssr=SsrMode::Async />
                 </Routes>
             </main>
+            <footer class="site-footer">
+                "Built with "
+                {ENGINES.iter().map(|engine| view! {
+                    <a href=engine.url target="_blank" rel="noopener">{engine.name}</a>" · "
+                }).collect::<Vec<_>>()}
+                "Leptos"
+            </footer>
         </Router>
     }
 }
@@ -210,14 +223,6 @@ fn DevModeToggle() -> impl IntoView {
                 "\u{2699} Dev"
             </button>
         </Show>
-    }
-}
-
-/// The demo uses one analytics backend, including for existing browser sessions.
-#[component]
-fn BackendIndicator() -> impl IntoView {
-    view! {
-        <span class="backend-indicator" title="Analytics backend">"FlareDB"</span>
     }
 }
 

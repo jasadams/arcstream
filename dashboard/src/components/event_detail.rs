@@ -71,8 +71,8 @@ pub fn EventDetailPage() -> impl IntoView {
 
     let page_title = move || {
         event_data.get()
-            .map(|e| format!("{} Event — CDP Dashboard", event_type_label(&e.event_type)))
-            .unwrap_or_else(|| "Event — CDP Dashboard".to_string())
+            .map(|e| format!("{} Event — Arcstream", event_type_label(&e.event_type)))
+            .unwrap_or_else(|| "Event — Arcstream".to_string())
     };
 
     view! {
