@@ -8,6 +8,7 @@ use rdkafka::producer::{DeliveryFuture, FutureProducer, FutureRecord, Producer};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
+use std::io::Write;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -860,8 +861,8 @@ async fn main() {
 
     if args.backfill {
         let total_days = (backfill_end_dt - backfill_start_dt).num_days();
-        eprintln!(
-            "Starting BACKFILL: {} to {} ({} days) broker={} topic={} tenants={} target={}/day",
+        let line = format!(
+            "Starting BACKFILL: {} to {} ({} days) broker={} topic={} tenants={} target={}/day\n",
             backfill_start_dt.format("%Y-%m-%d"),
             backfill_end_dt.format("%Y-%m-%d"),
             total_days,
@@ -870,6 +871,9 @@ async fn main() {
             tenant_slice.len(),
             args.target_daily_events,
         );
+        if let Err(error) = std::io::stderr().write_all(line.as_bytes()) {
+            eprintln!("failed to write Starting BACKFILL line: {error}");
+        }
     } else {
         eprintln!(
             "Starting event producer: broker={} topic={} tenants={} target={}/day ({:.1}/s) (±{:.1}x variance)",
