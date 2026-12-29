@@ -95,14 +95,13 @@ struct Args {
     )]
     max_in_flight_requests: usize,
 
-    /// librdkafka linger.ms
+    /// librdkafka linger.ms (default: 100 for backfill, librdkafka default for live)
     #[arg(
         long,
         env = "EVENT_PRODUCER_LINGER_MS",
-        default_value_t = DEFAULT_LINGER_MS,
         value_parser = non_negative_u64
     )]
-    linger_ms: u64,
+    linger_ms: Option<u64>,
 
     /// Kafka compression type: none, gzip, snappy, lz4 or zstd
     #[arg(
@@ -113,14 +112,13 @@ struct Args {
     )]
     compression_type: String,
 
-    /// librdkafka message.timeout.ms
+    /// librdkafka message.timeout.ms (default: 5000 for live, librdkafka default for backfill)
     #[arg(
         long,
         env = "EVENT_PRODUCER_MESSAGE_TIMEOUT_MS",
-        default_value_t = DEFAULT_MESSAGE_TIMEOUT_MS,
         value_parser = positive_u64
     )]
-    message_timeout_ms: u64,
+    message_timeout_ms: Option<u64>,
 }
 
 const DEFAULT_MAX_UNACKNOWLEDGED: usize = 2_048;
@@ -128,9 +126,11 @@ const DEFAULT_BATCH_SIZE: usize = 262_144;
 const DEFAULT_QUEUE_BUFFERING_MAX_MESSAGES: usize = 8_192;
 const DEFAULT_QUEUE_BUFFERING_MAX_KBYTES: usize = 16_384;
 const DEFAULT_MAX_IN_FLIGHT_REQUESTS: usize = 5;
-const DEFAULT_LINGER_MS: u64 = 100;
+/// Backfill lingers to fill batches; live keeps librdkafka's default linger.
+const DEFAULT_BACKFILL_LINGER_MS: u64 = 100;
 const DEFAULT_COMPRESSION_TYPE: &str = "lz4";
-const DEFAULT_MESSAGE_TIMEOUT_MS: u64 = 5_000;
+/// Live bounds delivery; backfill keeps librdkafka's long default timeout.
+const DEFAULT_LIVE_MESSAGE_TIMEOUT_MS: u64 = 5_000;
 
 fn positive_usize(value: &str) -> Result<usize, String> {
     let parsed: usize = value
@@ -180,9 +180,28 @@ impl Args {
             .set(
                 "max.in.flight.requests.per.connection",
                 self.max_in_flight_requests.to_string(),
-            )
-            .set("linger.ms", self.linger_ms.to_string())
-            .set("message.timeout.ms", self.message_timeout_ms.to_string());
+            );
+        match (self.linger_ms, self.backfill) {
+            (Some(linger), _) => {
+                config.set("linger.ms", linger.to_string());
+            }
+            (None, true) => {
+                config.set("linger.ms", DEFAULT_BACKFILL_LINGER_MS.to_string());
+            }
+            (None, false) => {}
+        }
+        match (self.message_timeout_ms, self.backfill) {
+            (Some(timeout), _) => {
+                config.set("message.timeout.ms", timeout.to_string());
+            }
+            (None, true) => {}
+            (None, false) => {
+                config.set(
+                    "message.timeout.ms",
+                    DEFAULT_LIVE_MESSAGE_TIMEOUT_MS.to_string(),
+                );
+            }
+        }
         if self.backfill {
             // Events wait in a long queue here; idempotence keeps retried
             // batches in order.
@@ -1680,9 +1699,9 @@ mod tally_tests {
     fn producer_options_defaults_changed_values_env_and_invalid_refused() {
         use clap::Parser;
         use super::{
-            Args, DEFAULT_BATCH_SIZE, DEFAULT_COMPRESSION_TYPE, DEFAULT_LINGER_MS,
-            DEFAULT_MAX_IN_FLIGHT_REQUESTS, DEFAULT_MAX_UNACKNOWLEDGED,
-            DEFAULT_MESSAGE_TIMEOUT_MS, DEFAULT_QUEUE_BUFFERING_MAX_KBYTES,
+            Args, DEFAULT_BACKFILL_LINGER_MS, DEFAULT_BATCH_SIZE, DEFAULT_COMPRESSION_TYPE,
+            DEFAULT_LIVE_MESSAGE_TIMEOUT_MS, DEFAULT_MAX_IN_FLIGHT_REQUESTS,
+            DEFAULT_MAX_UNACKNOWLEDGED, DEFAULT_QUEUE_BUFFERING_MAX_KBYTES,
             DEFAULT_QUEUE_BUFFERING_MAX_MESSAGES,
         };
 
@@ -1703,12 +1722,22 @@ mod tally_tests {
             config.get("max.in.flight.requests.per.connection"),
             Some(DEFAULT_MAX_IN_FLIGHT_REQUESTS.to_string().as_str())
         );
-        assert_eq!(config.get("linger.ms"), Some(DEFAULT_LINGER_MS.to_string().as_str()));
+        assert_eq!(config.get("linger.ms"), None);
         assert_eq!(
             config.get("message.timeout.ms"),
-            Some(DEFAULT_MESSAGE_TIMEOUT_MS.to_string().as_str())
+            Some(DEFAULT_LIVE_MESSAGE_TIMEOUT_MS.to_string().as_str())
         );
         assert_eq!(config.get("enable.idempotence"), None);
+
+        let backfill_defaults =
+            Args::try_parse_from(["event-producer", "--backfill"]).expect("backfill defaults");
+        let backfill_config = backfill_defaults.producer_config();
+        assert_eq!(
+            backfill_config.get("linger.ms"),
+            Some(DEFAULT_BACKFILL_LINGER_MS.to_string().as_str())
+        );
+        assert_eq!(backfill_config.get("message.timeout.ms"), None);
+        assert_eq!(backfill_config.get("enable.idempotence"), Some("true"));
 
         let changed = Args::try_parse_from([
             "event-producer",
