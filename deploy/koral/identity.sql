@@ -29,9 +29,9 @@ CREATE STATE TABLE user_bindings (
   PRIMARY KEY (tenant_id, user_id)
 ) PARTITION BY tenant_id;
 
--- 1. Read each event with the ID its device already has, and a new ID in case it needs one.
+-- 1. Read each event with the ID its device already has, and its event ID as a new ID in case it needs one.
 CREATE VIEW seen AS
-SELECT e.*, d.canonical_id AS device_id, uuid() AS new_id
+SELECT e.*, d.canonical_id AS device_id, e.event_id AS new_id
 FROM raw_events e
 LEFT JOIN anonymous_bindings d
   ON d.tenant_id = e.tenant_id AND d.anonymous_id = e.anonymous_id;
