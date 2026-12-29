@@ -50,7 +50,7 @@ struct Args {
     #[arg(long)]
     backfill_end: Option<String>,
 
-    /// Maximum unacknowledged backfilled deliveries held in memory
+    /// Maximum unacknowledged deliveries held in memory
     #[arg(
         long,
         env = "EVENT_PRODUCER_MAX_UNACKNOWLEDGED",
