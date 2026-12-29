@@ -430,6 +430,7 @@ pub const LINKS: [Link; 18] = [
 ];
 
 /// The query API's name for a topic.
+#[cfg(feature = "hydrate")]
 pub fn topic_name(id: &str) -> String {
     id.to_ascii_uppercase().replace('-', "_")
 }

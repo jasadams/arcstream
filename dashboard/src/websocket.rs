@@ -1,10 +1,10 @@
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
-use std::rc::Rc;
-use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
+use std::cell::RefCell;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
-use web_sys::{MessageEvent, WebSocket, CloseEvent};
+use web_sys::{Event, MessageEvent, WebSocket};
 use leptos::prelude::*;
 
 use crate::components::pipeline::TopicRecord;
@@ -51,21 +51,78 @@ pub struct ProfileStream(pub RwSignal<Option<ProfileUpdateMessage>>);
 #[derive(Clone, Copy)]
 pub struct EventStream(pub RwSignal<Option<LiveEventMessage>>);
 
+/// One subscription. It owns the current socket, the callbacks registered on it
+/// and any pending reconnect; disconnecting or dropping it releases them all.
 pub struct WsHandle {
-    cancelled: Rc<Cell<bool>>,
-    ws: Rc<RefCell<Option<WebSocket>>>,
+    subscription: Rc<RefCell<Subscription>>,
+}
+
+#[derive(Default)]
+struct Subscription {
+    connection: Option<Connection>,
+    reconnect: Option<Reconnect>,
+}
+
+/// A socket and the callbacks it may call.
+struct Connection {
+    socket: WebSocket,
+    _on_open: Closure<dyn FnMut()>,
+    _on_message: Closure<dyn FnMut(MessageEvent)>,
+    _on_close: Closure<dyn FnMut()>,
+}
+
+struct Reconnect {
+    timer: i32,
+    _callback: Closure<dyn FnMut()>,
+}
+
+thread_local! {
+    /// Closes a socket that was released before it had connected. It is shared by
+    /// every socket, so it outlives all of them.
+    static CLOSE_ON_OPEN: Closure<dyn FnMut(Event)> = Closure::new(|event: Event| {
+        if let Some(socket) = event.target().and_then(|t| t.dyn_into::<WebSocket>().ok()) {
+            let _ = socket.close();
+        }
+    });
+}
+
+/// Drops callbacks after the current task, as one of them may be the caller.
+fn drop_later<T: 'static>(value: T) {
+    leptos::task::spawn_local(async move { drop(value) });
+}
+
+impl Connection {
+    fn release(self) {
+        self.socket.set_onmessage(None);
+        self.socket.set_onclose(None);
+        // Closing a socket that is still connecting logs a browser warning, so
+        // that one is closed when it opens.
+        if self.socket.ready_state() == WebSocket::CONNECTING {
+            CLOSE_ON_OPEN.with(|close| self.socket.set_onopen(Some(close.as_ref().unchecked_ref())));
+        } else {
+            self.socket.set_onopen(None);
+            let _ = self.socket.close();
+        }
+        drop_later(self);
+    }
 }
 
 impl WsHandle {
     pub fn disconnect(&self) {
-        self.cancelled.set(true);
-        if let Some(ws) = self.ws.borrow_mut().take() {
-            ws.set_onclose(None);
-            ws.set_onerror(None);
-            ws.set_onmessage(None);
-            ws.set_onopen(None);
-            let _ = ws.close();
+        let mut subscription = self.subscription.borrow_mut();
+        if let Some(connection) = subscription.connection.take() {
+            connection.release();
         }
+        if let Some(reconnect) = subscription.reconnect.take() {
+            web_sys::window().expect("no window").clear_timeout_with_handle(reconnect.timer);
+            drop_later(reconnect);
+        }
+    }
+}
+
+impl Drop for WsHandle {
+    fn drop(&mut self) {
+        self.disconnect();
     }
 }
 
@@ -201,56 +258,41 @@ fn connect_graphql_ws<T: DeserializeOwned + 'static>(
     data_field: &'static str,
     on_update: Rc<dyn Fn(T)>,
 ) -> WsHandle {
-    let cancelled = Rc::new(Cell::new(false));
-    let ws_ref = Rc::new(RefCell::new(None));
-    do_connect(
-        subscribe_msg,
-        data_field,
-        on_update,
-        cancelled.clone(),
-        ws_ref.clone(),
-    );
-    WsHandle {
-        cancelled,
-        ws: ws_ref,
-    }
+    let subscription = Rc::new(RefCell::new(Subscription::default()));
+    do_connect(subscribe_msg, data_field, on_update, Rc::downgrade(&subscription));
+    WsHandle { subscription }
 }
 
+// The callbacks are owned by the subscription, so they hold it weakly.
 fn do_connect<T: DeserializeOwned + 'static>(
     subscribe_msg: String,
     data_field: &'static str,
     on_update: Rc<dyn Fn(T)>,
-    cancelled: Rc<Cell<bool>>,
-    ws_ref: Rc<RefCell<Option<WebSocket>>>,
+    subscription: Weak<RefCell<Subscription>>,
 ) {
-    if cancelled.get() {
-        return;
-    }
+    let Some(state) = subscription.upgrade() else { return };
 
     let url = build_ws_url("/graphql/ws");
 
-    let ws = match WebSocket::new_with_str(&url, "graphql-transport-ws") {
-        Ok(ws) => ws,
+    let socket = match WebSocket::new_with_str(&url, "graphql-transport-ws") {
+        Ok(socket) => socket,
         Err(_) => {
-            schedule_reconnect(subscribe_msg, data_field, on_update, cancelled, ws_ref);
+            schedule_reconnect(subscribe_msg, data_field, on_update, subscription);
             return;
         }
     };
 
-    *ws_ref.borrow_mut() = Some(ws.clone());
-
-    let ws_clone = ws.clone();
+    let ws_clone = socket.clone();
     let msg_for_open = subscribe_msg.clone();
-    let onopen = Closure::<dyn FnMut()>::new(move || {
+    let on_open = Closure::<dyn FnMut()>::new(move || {
         let init = r#"{"type":"connection_init"}"#;
         let _ = ws_clone.send_with_str(init);
         let _ = ws_clone.send_with_str(&msg_for_open);
     });
-    ws.set_onopen(Some(onopen.as_ref().unchecked_ref()));
-    onopen.forget();
+    socket.set_onopen(Some(on_open.as_ref().unchecked_ref()));
 
     let on_update_msg = on_update.clone();
-    let onmessage = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
+    let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
         if let Some(text) = event.data().as_string() {
             if let Ok(msg) = serde_json::from_str::<GqlWsMessage>(&text) {
                 match msg.msg_type.as_str() {
@@ -281,76 +323,55 @@ fn do_connect<T: DeserializeOwned + 'static>(
             }
         }
     });
-    ws.set_onmessage(Some(onmessage.as_ref().unchecked_ref()));
-    onmessage.forget();
+    socket.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
 
-    let closed = Rc::new(Cell::new(false));
-
-    let reconnect_cb = on_update.clone();
-    let closed_close = closed.clone();
-    let cancelled_close = cancelled.clone();
-    let ws_ref_close = ws_ref.clone();
-    let msg_close = subscribe_msg.clone();
-    let onclose = Closure::<dyn FnMut(CloseEvent)>::new(move |_: CloseEvent| {
-        if !closed_close.get() {
-            closed_close.set(true);
-            schedule_reconnect(
-                msg_close.clone(),
-                data_field,
-                reconnect_cb.clone(),
-                cancelled_close.clone(),
-                ws_ref_close.clone(),
-            );
-        }
+    // A socket that fails also closes, so this covers errors as well.
+    let on_close = Closure::<dyn FnMut()>::new(move || {
+        schedule_reconnect(
+            subscribe_msg.clone(),
+            data_field,
+            on_update.clone(),
+            subscription.clone(),
+        );
     });
-    ws.set_onclose(Some(onclose.as_ref().unchecked_ref()));
-    onclose.forget();
+    socket.set_onclose(Some(on_close.as_ref().unchecked_ref()));
 
-    let err_cb = on_update;
-    let closed_err = closed;
-    let cancelled_err = cancelled;
-    let ws_ref_err = ws_ref;
-    let msg_err = subscribe_msg;
-    let onerror = Closure::<dyn FnMut()>::new(move || {
-        if !closed_err.get() {
-            closed_err.set(true);
-            schedule_reconnect(
-                msg_err.clone(),
-                data_field,
-                err_cb.clone(),
-                cancelled_err.clone(),
-                ws_ref_err.clone(),
-            );
-        }
+    let replaced = state.borrow_mut().connection.replace(Connection {
+        socket,
+        _on_open: on_open,
+        _on_message: on_message,
+        _on_close: on_close,
     });
-    ws.set_onerror(Some(onerror.as_ref().unchecked_ref()));
-    onerror.forget();
+    if let Some(replaced) = replaced {
+        replaced.release();
+    }
 }
 
 fn schedule_reconnect<T: DeserializeOwned + 'static>(
     subscribe_msg: String,
     data_field: &'static str,
     on_update: Rc<dyn Fn(T)>,
-    cancelled: Rc<Cell<bool>>,
-    ws_ref: Rc<RefCell<Option<WebSocket>>>,
+    subscription: Weak<RefCell<Subscription>>,
 ) {
-    if cancelled.get() {
-        return;
-    }
+    let Some(state) = subscription.upgrade() else { return };
 
-    let timeout = Closure::<dyn FnMut()>::new(move || {
+    let callback = Closure::<dyn FnMut()>::new(move || {
         do_connect(
             subscribe_msg.clone(),
             data_field,
             on_update.clone(),
-            cancelled.clone(),
-            ws_ref.clone(),
+            subscription.clone(),
         );
     });
     let window = web_sys::window().expect("no window");
-    let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(
-        timeout.as_ref().unchecked_ref(),
-        3000,
-    );
-    timeout.forget();
+    let timer = window
+        .set_timeout_with_callback_and_timeout_and_arguments_0(
+            callback.as_ref().unchecked_ref(),
+            3000,
+        )
+        .expect("set the reconnect timer");
+    let replaced = state.borrow_mut().reconnect.replace(Reconnect { timer, _callback: callback });
+    if let Some(replaced) = replaced {
+        drop_later(replaced);
+    }
 }

@@ -132,15 +132,15 @@ fn RollingDigit(value: Signal<u64>, position: usize) -> impl IntoView {
                         {
                             use wasm_bindgen::prelude::*;
                             use wasm_bindgen::JsCast;
-                            let cb = Closure::once(move || {
+                            // Freed once it has run.
+                            let cb = Closure::once_into_js(move || {
                                 animate.set(true);
                             });
                             let _ = web_sys::window().unwrap()
                                 .set_timeout_with_callback_and_timeout_and_arguments_0(
-                                    cb.as_ref().unchecked_ref(),
+                                    cb.unchecked_ref(),
                                     50,
                                 );
-                            cb.forget();
                         }
                     }
                 }
