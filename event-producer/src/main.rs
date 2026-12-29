@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 #[derive(Parser)]
 struct Args {
-    #[arg(long, default_value = "redpanda.data-pipeline.svc.cluster.local:9092")]
+    #[arg(long, default_value = "localhost:9092")]
     broker: String,
 
     #[arg(long, default_value = "raw-events")]
