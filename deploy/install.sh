@@ -41,7 +41,7 @@ check_prereqs() {
 }
 
 check_fresh_volumes() {
-    local listed volumes compose_files
+    local listed volumes compose_files env_file
     listed="$(docker volume ls --format '{{.Name}}')"
     volumes="$(printf '%s\n' "$listed" | grep -E "^${INSTALL_DIR}_(kascada-data|flaredb-data|koral-(identity|unified|merges|sessions|profiles)-state)$" || true)"
     if [ -n "$volumes" ]; then
@@ -53,8 +53,12 @@ check_fresh_volumes() {
         if [ -f "${INSTALL_DIR}/docker-compose.koral.yml" ]; then
             compose_files="${compose_files} -f docker-compose.koral.yml"
         fi
+        env_file=""
+        if [ -f "${INSTALL_DIR}/.env" ]; then
+            env_file="--env-file .env "
+        fi
         error "This stack needs fresh volumes. Reset them before running install again:"
-        error "  cd ${INSTALL_DIR} && docker compose --env-file .env ${compose_files} down -v"
+        error "  cd ${INSTALL_DIR} && docker compose ${env_file}${compose_files} down -v"
         error "or remove the listed volumes with docker volume rm"
         return 1
     fi

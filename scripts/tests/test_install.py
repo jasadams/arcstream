@@ -104,7 +104,10 @@ exit 0
             if existing_install:
                 install_dir = root / 'arcstream'
                 install_dir.mkdir()
-                (install_dir / 'docker-compose.koral.yml').write_text('services: {}\n')
+                (install_dir / 'docker-compose.yml').write_text('services: {}\n')
+                if existing_install == 'current':
+                    (install_dir / '.env').write_text('ARCSTREAM_VERSION=1.0.0\n')
+                    (install_dir / 'docker-compose.koral.yml').write_text('services: {}\n')
             write_exec(bin_dir / 'sleep', '#!/usr/bin/env bash\nexit 0\n')
             write_exec(bin_dir / 'sysctl', '#!/usr/bin/env bash\necho 34359738368\n')
             env = os.environ.copy()
@@ -136,7 +139,7 @@ exit 0
 
     def test_existing_data_volume_refused_before_start(self):
         result, log = self.run_install(
-            existing_volumes='arcstream_flaredb-data', existing_install=True)
+            existing_volumes='arcstream_flaredb-data', existing_install='current')
         self.assertNotEqual(result.returncode, 0,
                             f'stdout:\n{result.stdout}\nstderr:\n{result.stderr}')
         self.assertIn('arcstream_flaredb-data', result.stderr)
@@ -144,6 +147,16 @@ exit 0
         self.assertIn('cd arcstream && docker compose --env-file .env '
                       '-f docker-compose.yml -f docker-compose.koral.yml down -v',
                       result.stderr)
+        self.assertNotIn(' up -d ', log)
+
+    def test_existing_volume_hint_works_for_old_install_without_env(self):
+        result, log = self.run_install(
+            existing_volumes='arcstream_flaredb-data', existing_install='legacy')
+        self.assertNotEqual(result.returncode, 0,
+                            f'stdout:\n{result.stdout}\nstderr:\n{result.stderr}')
+        self.assertIn('cd arcstream && docker compose -f docker-compose.yml down -v',
+                      result.stderr)
+        self.assertNotIn('--env-file', result.stderr)
         self.assertNotIn(' up -d ', log)
 
 
