@@ -17,7 +17,7 @@ def write_exec(path, text):
 
 
 class InstallScriptTest(unittest.TestCase):
-    def run_install(self, missing_service=''):
+    def run_install(self, missing_service='', existing_volumes=''):
         with tempfile.TemporaryDirectory(prefix='arcstream-install-test-') as td:
             root = pathlib.Path(td)
             bin_dir = root / 'bin'
@@ -31,6 +31,12 @@ if [[ "${1:-}" == "compose" && "${2:-}" == "version" ]]; then
   exit 0
 fi
 if [[ "${1:-}" == "info" ]]; then
+  exit 0
+fi
+if [[ "${1:-}" == "volume" && "${2:-}" == "ls" ]]; then
+  if [[ -n "${EXISTING_VOLUMES:-}" ]]; then
+    printf '%s\n' "$EXISTING_VOLUMES"
+  fi
   exit 0
 fi
 if [[ "$*" == *"ps --status running --services"* ]]; then
@@ -101,6 +107,7 @@ exit 0
             env['PATH'] = f'{bin_dir}:{env.get("PATH", "")}'
             env['DOCKER_LOG'] = str(docker_log)
             env['MISSING_SERVICE'] = missing_service
+            env['EXISTING_VOLUMES'] = existing_volumes
             result = subprocess.run(
                 ['bash', str(INSTALL)], cwd=root, env=env,
                 text=True, capture_output=True, timeout=120)
@@ -122,6 +129,14 @@ exit 0
         self.assertNotEqual(result.returncode, 0,
                             f'stdout:\n{result.stdout}\nstderr:\n{result.stderr}')
         self.assertIn('Timed out waiting', result.stdout + result.stderr)
+
+    def test_existing_data_volume_refused_before_start(self):
+        result, log = self.run_install(existing_volumes='arcstream_flaredb-data')
+        self.assertNotEqual(result.returncode, 0,
+                            f'stdout:\n{result.stdout}\nstderr:\n{result.stderr}')
+        self.assertIn('arcstream_flaredb-data', result.stderr)
+        self.assertIn('fresh volumes', result.stderr)
+        self.assertNotIn(' up -d ', log)
 
 
 if __name__ == '__main__':

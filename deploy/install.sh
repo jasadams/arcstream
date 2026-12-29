@@ -40,6 +40,22 @@ check_prereqs() {
     fi
 }
 
+check_fresh_volumes() {
+    local listed volumes
+    listed="$(docker volume ls --format '{{.Name}}')"
+    volumes="$(printf '%s\n' "$listed" | grep -E "^${INSTALL_DIR}_(kascada-data|flaredb-data|koral-(identity|unified|merges|sessions|profiles)-state)$" || true)"
+    if [ -n "$volumes" ]; then
+        error "Existing Arcstream data volumes found:"
+        while IFS= read -r volume; do
+            printf '  %s\n' "$volume" >&2
+        done <<< "$volumes"
+        error "This stack needs fresh volumes. Reset them before running install again:"
+        error "  cd ${INSTALL_DIR} && docker compose down -v"
+        error "or remove the listed volumes with docker volume rm"
+        return 1
+    fi
+}
+
 download_files() {
     if [ -d "$INSTALL_DIR" ]; then
         info "Directory '$INSTALL_DIR' already exists, updating files..."
@@ -155,6 +171,7 @@ main() {
     echo -e "${BOLD}Arcstream${NC} — Real-time Customer Data Platform on Kascada, Koral and FlareDB"
     echo ""
     check_prereqs
+    check_fresh_volumes
     download_files
     check_engine_images
     start_services

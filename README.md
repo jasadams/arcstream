@@ -12,7 +12,7 @@ Requires Docker with the Compose plugin, curl, and `linux/amd64` container suppo
 curl -fsSL https://raw.githubusercontent.com/jasadams/arcstream/main/deploy/install.sh | bash
 ```
 
-The installer creates `arcstream/`, downloads the Compose files, SQL jobs and configuration, starts the pinned images, and waits for all services and live data. The dashboard and API gateway listen on [http://localhost:3000](http://localhost:3000); `/graphql` and `/graphql/ws` are served from the same origin.
+The installer creates `arcstream/`, downloads the Compose files, SQL jobs and configuration, starts the pinned images, and waits for all services and live data. The dashboard and API gateway listen on [http://localhost:3000](http://localhost:3000); `/graphql` and `/graphql/ws` are served from the same origin. Existing Arcstream data volumes are refused; reset them with `down -v` so the stack starts on fresh volumes.
 
 ```bash
 cd arcstream
