@@ -167,7 +167,7 @@ pub fn UserDetailPage() -> impl IntoView {
         }
     });
 
-    let page_title = move || format!("{} — CDP Dashboard", petname(&canonical_id()));
+    let page_title = move || format!("{} — Arcstream", petname(&canonical_id()));
 
     view! {
         <Title text=page_title/>

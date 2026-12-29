@@ -7,6 +7,7 @@ use wasm_bindgen::JsCast;
 use web_sys::{MessageEvent, WebSocket, CloseEvent};
 use leptos::prelude::*;
 
+use crate::components::pipeline::TopicRecord;
 use crate::server::api::LiveProfile;
 
 #[derive(Clone, Debug, Deserialize)]
@@ -140,6 +141,22 @@ pub fn subscribe_live_events_filtered(
     })
     .to_string();
     connect_graphql_ws(msg, "liveEvents", make_event_cb(signal))
+}
+
+/// A sample of one of the pipeline's topics; `topic` is the query API's name for it.
+pub fn subscribe_topic_records(
+    topic: &str,
+    on_record: impl Fn(TopicRecord) + 'static,
+) -> WsHandle {
+    let msg = serde_json::json!({
+        "type": "subscribe", "id": "1",
+        "payload": {
+            "query": "subscription($topic: Topic!) { topicRecords(topic: $topic) { json time backlog } }",
+            "variables": { "topic": topic }
+        }
+    })
+    .to_string();
+    connect_graphql_ws(msg, "topicRecords", Rc::new(on_record))
 }
 
 fn make_profile_cb(

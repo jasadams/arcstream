@@ -129,7 +129,7 @@ pub fn EventListPage() -> impl IntoView {
     }
 
     view! {
-        <Title text="Events — CDP Dashboard"/>
+        <Title text="Events — Arcstream"/>
         <div class="page-header-row">
             <div class="page-title-group">
                 <h2>"Events"</h2>
@@ -196,7 +196,7 @@ pub fn EventListPage() -> impl IntoView {
                             <circle cx="24" cy="24" r="4" fill="currentColor" opacity="0.6"/>
                         </svg>
                         <p>"Waiting for events"</p>
-                        <span class="empty-sub">"Events stream here in real-time as users interact with your application."</span>
+                        <span class="empty-sub">"Events appear here as the demo's simulated visitors browse."</span>
                     </div>
                 }.into_any();
             }

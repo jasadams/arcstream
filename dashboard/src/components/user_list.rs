@@ -153,7 +153,7 @@ pub fn UserListPage() -> impl IntoView {
     }
 
     view! {
-        <Title text="Profiles — CDP Dashboard"/>
+        <Title text="Profiles — Arcstream"/>
         <div class="page-header-row">
             <div class="page-title-group">
                 <h2>"User Profiles"</h2>

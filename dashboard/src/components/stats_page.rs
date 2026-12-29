@@ -301,7 +301,7 @@ pub fn StatsPage() -> impl IntoView {
     let ranges = [TimeRange::Day, TimeRange::Week, TimeRange::Month, TimeRange::Quarter];
 
     view! {
-        <Title text="Analytics — CDP Dashboard"/>
+        <Title text="Analytics — Arcstream"/>
         <div class="stats-header">
             <h2>"Live Analytics"</h2>
             <div class="range-selector">
@@ -338,7 +338,7 @@ pub fn StatsPage() -> impl IntoView {
 
         <div class="live-callout">
             <span class="live-dot"></span>
-            "Live events stream through Redpanda, are processed by Streamr, and reach these charts through FlareDB."
+            "Every chart is answered live by FlareDB, from events that came through Kascada and Koral seconds ago."
         </div>
 
         <div class="metric-cards">
