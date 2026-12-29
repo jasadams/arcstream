@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use leptos::prelude::*;
-use leptos::reactive::owner::Owner;
 use leptos_meta::*;
 use leptos_router::components::*;
 use leptos_router::path;
@@ -65,7 +64,9 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
 pub struct Tick(pub ReadSignal<u64>);
 
 pub type ProfileKey = (String, String);
-pub type UserRow = (ProfileKey, RwSignal<UserProfile>, RwSignal<bool>);
+/// A row of the profiles table. Its state is reference counted, so a row that leaves the
+/// table takes it along: nothing may be kept per past update.
+pub type UserRow = (ProfileKey, ArcRwSignal<UserProfile>, ArcRwSignal<bool>);
 
 /// Whether the dev panel feature is available (controlled by `DEV_PANEL` env var).
 /// Uses a signal so SSR and WASM both start with `false` (no hydration mismatch),
@@ -83,10 +84,9 @@ pub struct DevMode {
 pub struct UserListCache {
     pub page: RwSignal<u32>,
     pub rows: RwSignal<Vec<UserRow>>,
-    pub lookup: StoredValue<HashMap<ProfileKey, RwSignal<UserProfile>>>,
+    pub lookup: StoredValue<HashMap<ProfileKey, ArcRwSignal<UserProfile>>>,
     pub last_fetched_page: StoredValue<Option<u32>>,
     pub total: RwSignal<Option<u64>>,
-    pub owner: StoredValue<Owner>,
 }
 
 #[component]
@@ -96,14 +96,12 @@ pub fn App() -> impl IntoView {
     let (tick, _set_tick) = signal(0u64);
     provide_context(Tick(tick));
 
-    let app_owner = Owner::current().expect("App must have owner");
     provide_context(UserListCache {
         page: RwSignal::new(0),
         rows: RwSignal::new(Vec::new()),
         lookup: StoredValue::new(HashMap::new()),
         last_fetched_page: StoredValue::new(None),
         total: RwSignal::new(None),
-        owner: StoredValue::new(app_owner),
     });
 
     let dev_panel_available = RwSignal::new(false);
