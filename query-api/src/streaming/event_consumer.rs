@@ -11,13 +11,12 @@ const MAX_EVENTS_PER_FLUSH: usize = 5;
 pub async fn run(
     sender: broadcast::Sender<LiveEventMessage>,
     brokers: &str,
-    group_id: &str,
     topic: &str,
 ) {
     eprintln!("Event stream consumer started on topic: {topic}");
 
     loop {
-        let consumer = super::live_reader::when_subscribed(&sender, brokers, group_id, topic).await;
+        let consumer = super::live_reader::when_subscribed(&sender, brokers, topic).await;
         let mut stream = consumer.stream();
         let mut pending: VecDeque<LiveEventMessage> = VecDeque::new();
         let mut last_flush = tokio::time::Instant::now();

@@ -79,7 +79,7 @@ async fn live_events_skip_what_was_written_while_nobody_watched() {
     let servers = broker.cluster.bootstrap_servers();
     let running = sender.clone();
     tokio::spawn(async move {
-        event_consumer::run(running, &servers, "events", "unified-events").await
+        event_consumer::run(running, &servers, "unified-events").await
     });
 
     let first = first_after_a_gap(
@@ -104,7 +104,7 @@ async fn profile_updates_skip_what_was_written_while_nobody_watched() {
     let servers = broker.cluster.bootstrap_servers();
     let running = sender.clone();
     tokio::spawn(async move {
-        consumer::run(running, &servers, "profiles", "profile-updates").await
+        consumer::run(running, &servers, "profile-updates").await
     });
 
     let first = first_after_a_gap(

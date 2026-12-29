@@ -15,12 +15,10 @@ use super::topic_feed::assign_at_end;
 const SUBSCRIBER_CHECK: Duration = Duration::from_millis(100);
 const RETRY: Duration = Duration::from_secs(1);
 
-/// Waits for a subscriber and returns a consumer at the end of `topic`. The client needs a
-/// `group_id`, but the group is never joined and nothing is committed.
+/// Waits for a subscriber and returns a consumer at the end of `topic`.
 pub(super) async fn when_subscribed<T>(
     sender: &broadcast::Sender<T>,
     brokers: &str,
-    group_id: &str,
     topic: &str,
 ) -> StreamConsumer {
     loop {
@@ -30,7 +28,8 @@ pub(super) async fn when_subscribed<T>(
         let consumer: Arc<StreamConsumer> = Arc::new(
             ClientConfig::new()
                 .set("bootstrap.servers", brokers)
-                .set("group.id", group_id)
+                // Required by the client; the group is never joined and nothing is committed.
+                .set("group.id", "query-api-live")
                 .set("auto.offset.reset", "latest")
                 .set("enable.auto.commit", "false")
                 .set("allow.auto.create.topics", "false")

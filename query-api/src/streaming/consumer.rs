@@ -10,13 +10,12 @@ const FLUSH_INTERVAL_MS: u64 = 100;
 pub async fn run(
     sender: broadcast::Sender<ProfileUpdateMessage>,
     brokers: &str,
-    group_id: &str,
     topic: &str,
 ) {
     eprintln!("Profile update consumer started on topic: {topic}");
 
     loop {
-        let consumer = super::live_reader::when_subscribed(&sender, brokers, group_id, topic).await;
+        let consumer = super::live_reader::when_subscribed(&sender, brokers, topic).await;
         let mut stream = consumer.stream();
         let mut pending: HashMap<(String, String), ProfileUpdateMessage> = HashMap::new();
         let mut last_flush = tokio::time::Instant::now();
