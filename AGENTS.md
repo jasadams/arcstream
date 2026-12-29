@@ -1,38 +1,31 @@
 # Project instructions
 
-Read `CLAUDE.md` and `.claude/build-test.md` for existing repository guidance.
+Read `CLAUDE.md`, `DESIGN.md` for anything visual, and `.claude/build-test.md`.
 
-## Streamr product validation — controlling objective
+## The current stack
 
-We are building Streamr as a general-purpose streaming SQL product.
-Arcstream is a real application used to validate that product.
+Arcstream is a real-time Customer Data Platform reference application with a live dashboard.
 
-Success means Streamr's intended native capabilities execute the application
-correctly. Producing equivalent application outputs through a workaround does
-not satisfy that objective.
+| Part | What it is | Where |
+| --- | --- | --- |
+| Event producer | Rust, simulated multi-tenant traffic | `event-producer/` |
+| Topics | [Kascada](https://github.com/jasadams/kascada), Kafka-compatible | |
+| Stream jobs | [Koral](https://github.com/jasadams/koral) SQL: identity, unified, merges, sessions, profiles | `deploy/koral/*.sql` |
+| Analytics | FlareDB, loading three topics | `deploy/koral/flaredb-tables/` |
+| Query API | Rust GraphQL with WebSocket subscriptions | `query-api/` |
+| Dashboard | Rust, Leptos SSR and WASM | `dashboard/` |
 
-- Implement supported relational, aggregate, window, ranking, calendar and
-  state-table behavior through native SQL.
-- Do not replace that behavior with application UDFs, opaque serialized state
-  machines, external processors or client-side computation to make tests pass.
-- Application ownership is a placement constraint, not permission to bypass
-  Streamr capabilities. Keeping code in Arcstream alone does not make the
-  architecture acceptable.
-- When a query fails, preserve the runnable SQL, explicit expected results,
-  exact source version and failure evidence. Investigate supported SQL patterns
-  and upstream Arroyo, then fix the demonstrated generic engine deficiency.
-- Before introducing a workaround or changing the intended execution model,
-  obtain explicit user approval. Schedule pressure, MVP scope, demo deployment
-  permission and passing output tests do not provide that approval.
-- Keep the failing native SQL case as a regression test. Validate the repaired
-  capability through the real integration.
-- Describe hybrid implementations explicitly. Do not use "native" to imply
-  native SQL when UDFs implement the substantive behavior.
+The flow, the topics each job reads and writes and the delivery guarantee (at-least-once) are
+in [`deploy/koral/README.md`](deploy/koral/README.md).
 
-Required independent review verdict:
+The architecture page shows the job SQL from `deploy/koral`, included at build time, and a
+live sample of each topic from the query API's `topicRecords` subscription. A change to a job or
+topic changes the page: update `dashboard/src/components/pipeline/model.rs` (its tests check the
+links against the SQL) and, for a topic, `Topic` in `query-api/src/streaming/topic_feed.rs` in
+the same change.
 
-1. Does this change exercise the product capability we intended to validate?
-2. Does it bypass or conceal an engine deficiency?
-3. Is every architectural deviation explicitly authorized?
+## Older code
 
-An unauthorized bypass is a blocking finding, even when tests and CI pass.
+`flink/`, `pinot/`, `deploy/streamr-native/`, `deploy/native-test/`, `test/`, the base
+`deploy/docker-compose.yml`, `deploy/install.sh` and the files under `docs/arc-1*` belong to
+earlier versions of the pipeline. They do not describe how the current stack behaves.

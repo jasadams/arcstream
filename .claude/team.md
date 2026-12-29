@@ -15,11 +15,11 @@
 - **Pipelines:** Publish Docker Images (application artifacts).
 - **Production URL:** https://cdp.alytic.com.au
 - Version tags publish dashboard, query-api and event-producer images.
-- The custom native demo rollout workflow was retired under ARC-18. There is
-  currently no complete native profile/session deployment graph. Do not reuse
-  historical rollout instructions or treat image publication as cutover.
-- Production cutover requires validated native application results and explicit
-  authorization. See `docs/arc-18-native-status.md`.
+- The current stack is Kascada, Koral, FlareDB, the query API and the dashboard:
+  `deploy/docker-compose.koral.yml` over `deploy/docker-compose.yml`, described in
+  `deploy/koral/README.md`.
+- Publishing images is not a deployment. A production deployment needs explicit
+  authorization.
 
 ## Worktree
 
