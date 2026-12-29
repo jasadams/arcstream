@@ -8,7 +8,6 @@ use crate::components::live_toggle::LiveToggle;
 use crate::server::api::{get_all_events, EventRow};
 use crate::util::*;
 
-#[cfg(feature = "hydrate")]
 const MAX_EVENTS: usize = 200;
 
 /// `events` without repeats. The store can hold an event twice (after a crash), and the
@@ -19,6 +18,20 @@ pub(crate) fn unique_events(events: Vec<EventRow>) -> Vec<EventRow> {
         .into_iter()
         .filter(|event| seen.insert(event.event_id.clone()))
         .collect()
+}
+
+/// Adds the stored events the page asked for to the table, newest first. Events that
+/// arrived live while they were on their way keep their rows.
+fn merge_history(rows: &mut Vec<EventEntry>, history: Vec<EventRow>) {
+    let shown: std::collections::HashSet<String> = rows.iter().map(|(id, _, _)| id.clone()).collect();
+    rows.extend(
+        unique_events(history)
+            .into_iter()
+            .filter(|e| !shown.contains(&e.event_id))
+            .map(|e| (e.event_id.clone(), e, ArcRwSignal::new(false))),
+    );
+    rows.sort_by_cached_key(|(_, e, _)| std::cmp::Reverse(parse_timestamp(&e.event_time)));
+    rows.truncate(MAX_EVENTS);
 }
 
 pub fn event_type_label(et: &str) -> &'static str {
@@ -72,11 +85,7 @@ pub fn EventListPage() -> impl IntoView {
         match events.get() {
             Some(Ok(result)) => {
                 dev.query_stats.update(|s| s.extend(result.stats));
-                let new_rows: Vec<EventEntry> = unique_events(result.data)
-                    .into_iter()
-                    .map(|e| (e.event_id.clone(), e, ArcRwSignal::new(false)))
-                    .collect();
-                rows.set(new_rows);
+                rows.update(|rows| merge_history(rows, result.data));
                 error.set(None);
                 loaded.set(true);
             }
@@ -289,6 +298,30 @@ fn EventRowView(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_arriving_after_live_rows_goes_beneath_them() {
+        let event = |id: &str, second: u32| -> EventRow {
+            serde_json::from_value(serde_json::json!({
+                "eventId": id, "eventType": "click", "tenantId": "t",
+                "eventTime": format!("2026-01-01 00:00:{second:02}.000"),
+                "canonicalId": "c", "anonymousId": "a", "userId": "", "pageUrl": "/",
+                "deviceType": "mobile", "browser": "Safari", "country": "AU"
+            }))
+            .expect("event")
+        };
+        let live = |e: EventRow| (e.event_id.clone(), e, ArcRwSignal::new(true));
+        let mut rows = vec![live(event("newest", 30)), live(event("both", 20))];
+        merge_history(&mut rows, vec![event("both", 20), event("older", 10), event("older", 10)]);
+        let ids: Vec<&str> = rows.iter().map(|(id, _, _)| id.as_str()).collect();
+        assert_eq!(ids, ["newest", "both", "older"]);
+
+        let mut rows = vec![live(event("kept", 59))];
+        let history = (0..MAX_EVENTS).map(|n| event(&n.to_string(), 1)).collect();
+        merge_history(&mut rows, history);
+        assert_eq!(rows.len(), MAX_EVENTS);
+        assert_eq!(rows[0].0, "kept");
+    }
 
     #[test]
     fn a_stored_event_held_twice_is_listed_once() {
