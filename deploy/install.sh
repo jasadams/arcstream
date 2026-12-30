@@ -98,7 +98,7 @@ check_engine_images() {
     koral="$(awk -F= '$1 == "KORAL_IMAGE" { sub(/^[^=]*=/, ""); print; exit }' "${INSTALL_DIR}/.env")"
     flaredb="$(awk -F= '$1 == "FLAREDB_IMAGE" { sub(/^[^=]*=/, ""); print; exit }' "${INSTALL_DIR}/.env")"
     if printf '%s' "$koral" | grep -q 'f5b2a1a3e108b48374c36b37b7a581bb9ff7ea1f89c7c8ad179c8b8e889d7e7d'; then
-        error "KORAL_IMAGE is the old Koral 0.1.0 image without zstd support. Replace it in arcstream/.env with the Koral 0.2.0 digest."
+        error "KORAL_IMAGE is the old Koral 0.1.0 image without zstd support. Replace it in arcstream/.env with the Koral 0.2.1 digest."
         return 1
     fi
     if printf '%s' "$flaredb" | grep -q '1241786057bddb7b09d7091821a5dc924cf351c1b4546264a27a97142500cadc'; then
