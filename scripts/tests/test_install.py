@@ -156,6 +156,7 @@ exit 0
     def test_koral_defaults_documented_and_wired_into_compose(self):
         env_text = (REPO_ROOT / 'deploy' / '.env').read_text()
         defaults = {
+            'KORAL_CORES': '2',
             'KORAL_READ_BUFFER_SIZE': '8388608',
             'KORAL_STATE_MAX_MEMTABLE_SIZE': '16777216',
             'KORAL_STATE_MAX_JOURNAL_SIZE': '536870912',
@@ -168,7 +169,7 @@ exit 0
         compose = (REPO_ROOT / 'deploy' / 'docker-compose.koral.yml').read_text()
         services = ('koral-identity', 'koral-unified', 'koral-merges',
                     'koral-sessions', 'koral-profiles')
-        all_jobs = ('KORAL_READ_BUFFER_SIZE', 'KORAL_STATE_MAX_MEMTABLE_SIZE',
+        all_jobs = ('KORAL_CORES', 'KORAL_READ_BUFFER_SIZE', 'KORAL_STATE_MAX_MEMTABLE_SIZE',
                     'KORAL_STATE_MAX_JOURNAL_SIZE')
         profile_only = ('KORAL_GROUP_CACHE', 'KORAL_STATE_CACHE_SIZE')
         for service in services:
