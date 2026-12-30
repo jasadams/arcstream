@@ -2,7 +2,7 @@ use async_trait::async_trait;
 use reqwest::Client;
 use serde::Deserialize;
 
-use super::pinot::{PinotQuerier, QueryResult, QueryStats};
+use super::flaredb_query::{FlareDBQuerier, QueryResult, QueryStats};
 use super::LiveProfileProvider;
 
 pub struct FlareDBClient {
@@ -108,7 +108,7 @@ impl FlareDBClient {
 }
 
 #[async_trait]
-impl PinotQuerier for FlareDBClient {
+impl FlareDBQuerier for FlareDBClient {
     async fn query(&self, sql: &str) -> Result<String, String> {
         let resp = self.execute(sql).await?;
         table_to_jsonl(&resp.result_table)
@@ -269,7 +269,7 @@ mod published_http_tests {
             .collect();
         assert_eq!(json!(rows), expected);
         assert_eq!(response.result_table.data_schema.column_names.len(), 22);
-        let users = crate::db::pinot::parse_jsonl::<UserProfileRow>(&jsonl);
+        let users = crate::db::flaredb_query::parse_jsonl::<UserProfileRow>(&jsonl);
         assert_eq!(users.len(), 2);
         for (index, row) in response.result_table.rows.iter().enumerate() {
             // The same row decoder serves get_live_profile; query and query_with_stats use JSONL.

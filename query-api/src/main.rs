@@ -16,7 +16,7 @@ use tokio::sync::broadcast;
 use tower_http::cors::CorsLayer;
 
 use db::flaredb::FlareDBClient;
-use db::pinot::PinotQuerier;
+use db::flaredb_query::FlareDBQuerier;
 use db::LiveProfileProvider;
 use schema::query_stats::QueryStatsCollector;
 use schema::subscription::SubscriptionRoot;
@@ -27,7 +27,7 @@ use streaming::types::{LiveEventMessage, ProfileUpdateMessage};
 /// the same underlying client.
 #[derive(Clone)]
 struct Backend {
-    querier: Arc<dyn PinotQuerier>,
+    querier: Arc<dyn FlareDBQuerier>,
     live: Arc<dyn LiveProfileProvider>,
 }
 
@@ -93,16 +93,21 @@ async fn graphql_playground() -> Html<String> {
 
 #[tokio::main]
 async fn main() {
+    if let Err(error) = streaming::config::StreamConfig::from_env() {
+        eprintln!("Invalid query API configuration: {error}");
+        std::process::exit(2);
+    }
+
     let kafka_brokers = std::env::var("KAFKA_BROKERS")
-        .unwrap_or_else(|_| "redpanda.data-pipeline.svc.cluster.local:9092".into());
+        .unwrap_or_else(|_| "kascada:9092".into());
 
     let client = Arc::new(FlareDBClient {
         url: std::env::var("FLAREDB_URL")
-            .unwrap_or_else(|_| "http://flaredb.data-pipeline.svc.cluster.local:8099".into()),
+            .unwrap_or_else(|_| "http://flaredb:8099".into()),
         http: reqwest::Client::new(),
     });
     let flaredb = Backend {
-        querier: client.clone() as Arc<dyn PinotQuerier>,
+        querier: client.clone() as Arc<dyn FlareDBQuerier>,
         live: client as Arc<dyn LiveProfileProvider>,
     };
     eprintln!("FlareDB backend configured");

@@ -13,9 +13,17 @@ pub async fn run(
     topic: &str,
 ) {
     eprintln!("Profile update consumer started on topic: {topic}");
+    let stream_config = match super::config::StreamConfig::from_env() {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("Invalid query API configuration: {error}");
+            return;
+        }
+    };
 
     loop {
-        let consumer = super::live_reader::when_subscribed(&sender, brokers, topic).await;
+        let consumer =
+            super::live_reader::when_subscribed(&sender, brokers, topic, &stream_config).await;
         let mut stream = consumer.stream();
         let mut pending: HashMap<(String, String), ProfileUpdateMessage> = HashMap::new();
         let mut last_flush = tokio::time::Instant::now();

@@ -8,6 +8,7 @@ use rdkafka::producer::{DeliveryFuture, FutureProducer, FutureRecord, Producer};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
+use std::io::Write;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -17,7 +18,7 @@ use uuid::Uuid;
 
 #[derive(Parser)]
 struct Args {
-    #[arg(long, default_value = "redpanda.data-pipeline.svc.cluster.local:9092")]
+    #[arg(long, default_value = "localhost:9092")]
     broker: String,
 
     #[arg(long, default_value = "raw-events")]
@@ -48,6 +49,166 @@ struct Args {
     /// Backfill end date (YYYY-MM-DD, default: today)
     #[arg(long)]
     backfill_end: Option<String>,
+
+    /// Maximum unacknowledged deliveries held in memory
+    #[arg(
+        long,
+        env = "EVENT_PRODUCER_MAX_UNACKNOWLEDGED",
+        default_value_t = DEFAULT_MAX_UNACKNOWLEDGED,
+        value_parser = positive_usize
+    )]
+    max_unacknowledged: usize,
+
+    /// librdkafka batch.size in bytes
+    #[arg(
+        long,
+        env = "EVENT_PRODUCER_BATCH_SIZE",
+        default_value_t = DEFAULT_BATCH_SIZE,
+        value_parser = positive_usize
+    )]
+    batch_size: usize,
+
+    /// librdkafka queue.buffering.max.messages
+    #[arg(
+        long,
+        env = "EVENT_PRODUCER_QUEUE_BUFFERING_MAX_MESSAGES",
+        default_value_t = DEFAULT_QUEUE_BUFFERING_MAX_MESSAGES,
+        value_parser = positive_usize
+    )]
+    queue_buffering_max_messages: usize,
+
+    /// librdkafka queue.buffering.max.kbytes
+    #[arg(
+        long,
+        env = "EVENT_PRODUCER_QUEUE_BUFFERING_MAX_KBYTES",
+        default_value_t = DEFAULT_QUEUE_BUFFERING_MAX_KBYTES,
+        value_parser = positive_usize
+    )]
+    queue_buffering_max_kbytes: usize,
+
+    /// librdkafka max.in.flight.requests.per.connection
+    #[arg(
+        long,
+        env = "EVENT_PRODUCER_MAX_IN_FLIGHT_REQUESTS",
+        default_value_t = DEFAULT_MAX_IN_FLIGHT_REQUESTS,
+        value_parser = positive_usize
+    )]
+    max_in_flight_requests: usize,
+
+    /// librdkafka linger.ms (default: 100 for backfill, librdkafka default for live)
+    #[arg(
+        long,
+        env = "EVENT_PRODUCER_LINGER_MS",
+        value_parser = non_negative_u64
+    )]
+    linger_ms: Option<u64>,
+
+    /// Kafka compression type: none, gzip, snappy, lz4 or zstd
+    #[arg(
+        long,
+        env = "EVENT_PRODUCER_COMPRESSION_TYPE",
+        default_value = DEFAULT_COMPRESSION_TYPE,
+        value_parser = parse_compression_type
+    )]
+    compression_type: String,
+
+    /// librdkafka message.timeout.ms (default: 5000 for live, librdkafka default for backfill)
+    #[arg(
+        long,
+        env = "EVENT_PRODUCER_MESSAGE_TIMEOUT_MS",
+        value_parser = positive_u64
+    )]
+    message_timeout_ms: Option<u64>,
+}
+
+const DEFAULT_MAX_UNACKNOWLEDGED: usize = 2_048;
+const DEFAULT_BATCH_SIZE: usize = 262_144;
+const DEFAULT_QUEUE_BUFFERING_MAX_MESSAGES: usize = 8_192;
+const DEFAULT_QUEUE_BUFFERING_MAX_KBYTES: usize = 16_384;
+const DEFAULT_MAX_IN_FLIGHT_REQUESTS: usize = 5;
+/// Backfill lingers to fill batches; live keeps librdkafka's default linger.
+const DEFAULT_BACKFILL_LINGER_MS: u64 = 100;
+const DEFAULT_COMPRESSION_TYPE: &str = "lz4";
+/// Live bounds delivery; backfill keeps librdkafka's long default timeout.
+const DEFAULT_LIVE_MESSAGE_TIMEOUT_MS: u64 = 5_000;
+
+fn positive_usize(value: &str) -> Result<usize, String> {
+    let parsed: usize = value
+        .parse()
+        .map_err(|_| format!("expected a positive whole number, got '{value}'"))?;
+    if parsed == 0 {
+        return Err("must be greater than 0".to_string());
+    }
+    Ok(parsed)
+}
+
+fn positive_u64(value: &str) -> Result<u64, String> {
+    let parsed: u64 = value
+        .parse()
+        .map_err(|_| format!("expected a positive whole number, got '{value}'"))?;
+    if parsed == 0 {
+        return Err("must be greater than 0".to_string());
+    }
+    Ok(parsed)
+}
+
+fn non_negative_u64(value: &str) -> Result<u64, String> {
+    value
+        .parse()
+        .map_err(|_| format!("expected a non-negative whole number, got '{value}'"))
+}
+
+fn parse_compression_type(value: &str) -> Result<String, String> {
+    match value {
+        "none" | "gzip" | "snappy" | "lz4" | "zstd" => Ok(value.to_string()),
+        other => Err(format!(
+            "invalid compression type '{other}': expected none, gzip, snappy, lz4 or zstd"
+        )),
+    }
+}
+
+impl Args {
+    /// librdkafka producer settings from the command line/environment.
+    fn producer_config(&self) -> ClientConfig {
+        let mut config = ClientConfig::new();
+        config
+            .set("bootstrap.servers", &self.broker)
+            .set("compression.type", &self.compression_type)
+            .set("batch.size", self.batch_size.to_string())
+            .set("queue.buffering.max.messages", self.queue_buffering_max_messages.to_string())
+            .set("queue.buffering.max.kbytes", self.queue_buffering_max_kbytes.to_string())
+            .set(
+                "max.in.flight.requests.per.connection",
+                self.max_in_flight_requests.to_string(),
+            );
+        match (self.linger_ms, self.backfill) {
+            (Some(linger), _) => {
+                config.set("linger.ms", linger.to_string());
+            }
+            (None, true) => {
+                config.set("linger.ms", DEFAULT_BACKFILL_LINGER_MS.to_string());
+            }
+            (None, false) => {}
+        }
+        match (self.message_timeout_ms, self.backfill) {
+            (Some(timeout), _) => {
+                config.set("message.timeout.ms", timeout.to_string());
+            }
+            (None, true) => {}
+            (None, false) => {
+                config.set(
+                    "message.timeout.ms",
+                    DEFAULT_LIVE_MESSAGE_TIMEOUT_MS.to_string(),
+                );
+            }
+        }
+        if self.backfill {
+            // Events wait in a long queue here; idempotence keeps retried
+            // batches in order.
+            config.set("enable.idempotence", "true");
+        }
+        config
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -700,9 +861,6 @@ impl SendTally {
     }
 }
 
-/// Backfilled events sent but not yet acknowledged by the broker, at most.
-const MAX_UNACKNOWLEDGED: usize = 500_000;
-
 /// Wait for the broker's answer to one backfilled event and count it.
 async fn record_delivery(tally: &mut SendTally, delivery: Option<DeliveryFuture>) {
     let Some(delivery) = delivery else { return };
@@ -715,6 +873,40 @@ async fn record_delivery(tally: &mut SendTally, delivery: Option<DeliveryFuture>
         eprintln!("Kafka delivery error: {error}");
     }
     tally.record(&outcome);
+}
+
+/// Whether the simulated backfill clock reached the target end date/time.
+fn backfill_reached_end(sim_now: DateTime<Utc>, backfill_end_dt: DateTime<Utc>) -> bool {
+    sim_now >= backfill_end_dt
+}
+
+/// One-line completion summary. Always states the simulated date actually
+/// reached and the target end date, including when stopped early.
+fn backfill_done_line(
+    total_events: u64,
+    total_days: i64,
+    reached: DateTime<Utc>,
+    target_end: DateTime<Utc>,
+    elapsed_seconds: f64,
+) -> String {
+    format!(
+        "Done: {} events over {} simulated days; reached={} target_end={} in {:.1}s ({:.0} events/s real throughput)",
+        total_events,
+        total_days,
+        reached.format("%Y-%m-%d"),
+        target_end.format("%Y-%m-%d"),
+        elapsed_seconds,
+        total_events as f64 / elapsed_seconds.max(0.001),
+    )
+}
+
+/// Backfill exits non-zero on send errors or when stopped before the end date.
+fn backfill_exit_code(send_errors: u64, reached_end: bool) -> i32 {
+    if send_errors > 0 || !reached_end {
+        1
+    } else {
+        0
+    }
 }
 
 #[tokio::main]
@@ -739,26 +931,16 @@ async fn main() {
         Utc::now()
     };
 
-    // --- Kafka producer (with throughput tuning for backfill) ---
-    let mut producer_config = ClientConfig::new();
-    producer_config.set("bootstrap.servers", &args.broker);
-
-    if args.backfill {
-        // Events wait in a long queue here, so they keep librdkafka's default
-        // delivery timeout; idempotence keeps retried batches in order.
-        producer_config
-            .set("enable.idempotence", "true")
-            .set("batch.size", "1000000")
-            .set("linger.ms", "100")
-            .set("queue.buffering.max.messages", "1000000")
-            .set("compression.type", "lz4");
-    } else {
-        producer_config.set("message.timeout.ms", "5000");
-    }
-
-    let producer: FutureProducer = producer_config
+    // --- Kafka producer ---
+    // Bounded librdkafka settings come from the command line/environment;
+    // defaults keep the prior live and backfill timing behavior.
+    let producer: FutureProducer = args
+        .producer_config()
         .create()
-        .expect("failed to create Kafka producer");
+        .unwrap_or_else(|error| {
+            eprintln!("Invalid producer configuration: {error}");
+            std::process::exit(2);
+        });
 
     let tenant_slice = &TENANTS[..args.tenants.min(TENANTS.len())];
 
@@ -819,8 +1001,8 @@ async fn main() {
 
     if args.backfill {
         let total_days = (backfill_end_dt - backfill_start_dt).num_days();
-        eprintln!(
-            "Starting BACKFILL: {} to {} ({} days) broker={} topic={} tenants={} target={}/day",
+        let line = format!(
+            "Starting BACKFILL: {} to {} ({} days) broker={} topic={} tenants={} target={}/day\n",
             backfill_start_dt.format("%Y-%m-%d"),
             backfill_end_dt.format("%Y-%m-%d"),
             total_days,
@@ -829,6 +1011,9 @@ async fn main() {
             tenant_slice.len(),
             args.target_daily_events,
         );
+        if let Err(error) = std::io::stderr().write_all(line.as_bytes()) {
+            eprintln!("failed to write Starting BACKFILL line: {error}");
+        }
     } else {
         eprintln!(
             "Starting event producer: broker={} topic={} tenants={} target={}/day ({:.1}/s) (±{:.1}x variance)",
@@ -836,8 +1021,8 @@ async fn main() {
         );
     }
 
-    // SIGTERM (docker compose stop) and Ctrl-C stop the loop at its next pass; the sends of the
-    // current pass finish first (each is awaited), then the final line is printed.
+    // SIGTERM (docker compose stop) and Ctrl-C stop the loop at its next pass; the bounded
+    // in-flight sends drain before the final line is printed.
     let shutdown = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     {
         let shutdown = shutdown.clone();
@@ -1137,55 +1322,44 @@ async fn main() {
             }
         }
 
-        // === 5. Send events to Kafka ===
+        // === 5. Send events to Kafka (bounded in-flight for both modes) ===
         let msg_timestamp = sim_now.timestamp_millis();
-        if args.backfill {
-            for (tenant_id, json) in &events_to_send {
-                loop {
-                    let record = FutureRecord::to(&args.topic)
-                        .key(tenant_id.as_str())
-                        .payload(json.as_str())
-                        .timestamp(msg_timestamp);
-                    match producer.send_result(record) {
-                        Ok(delivery) => {
-                            deliveries.push_back(delivery);
-                            break;
-                        }
-                        Err((rdkafka::error::KafkaError::MessageProduction(rdkafka::types::RDKafkaErrorCode::QueueFull), _)) => {
-                            tokio::time::sleep(Duration::from_millis(10)).await;
-                        }
-                        Err((err, _)) => {
-                            eprintln!("Kafka send error: {err}");
-                            tally.record(&Err(err));
-                            break;
-                        }
-                    }
+        'send_events: for (tenant_id, json) in &events_to_send {
+            if shutdown.load(std::sync::atomic::Ordering::SeqCst) {
+                break 'send_events;
+            }
+            loop {
+                if shutdown.load(std::sync::atomic::Ordering::SeqCst) {
+                    eprintln!("Kafka send aborted: shutdown requested");
+                    tally.record(&Err("shutdown requested"));
+                    break 'send_events;
                 }
-                total_events += 1;
-                events_since_last_report += 1;
-            }
-            // Delivery reports arrive about in order, so waiting for the oldest
-            // bounds how many events are unacknowledged.
-            while deliveries.len() > MAX_UNACKNOWLEDGED {
-                record_delivery(&mut tally, deliveries.pop_front()).await;
-            }
-        } else {
-            for (tenant_id, json) in &events_to_send {
                 let record = FutureRecord::to(&args.topic)
                     .key(tenant_id.as_str())
                     .payload(json.as_str())
                     .timestamp(msg_timestamp);
-                let outcome = producer
-                    .send(record, Duration::from_secs(1))
-                    .await
-                    .map(|_| ());
-                if let Err((err, _)) = &outcome {
-                    eprintln!("Kafka send error: {err}");
+                match producer.send_result(record) {
+                    Ok(delivery) => {
+                        deliveries.push_back(delivery);
+                        break;
+                    }
+                    Err((rdkafka::error::KafkaError::MessageProduction(rdkafka::types::RDKafkaErrorCode::QueueFull), _)) => {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    Err((err, _)) => {
+                        eprintln!("Kafka send error: {err}");
+                        tally.record(&Err(err));
+                        break;
+                    }
                 }
-                tally.record(&outcome);
-                total_events += 1;
-                events_since_last_report += 1;
             }
+            total_events += 1;
+            events_since_last_report += 1;
+        }
+        // Delivery reports arrive about in order, so waiting for the oldest
+        // bounds how many events are unacknowledged.
+        while deliveries.len() > args.max_unacknowledged {
+            record_delivery(&mut tally, deliveries.pop_front()).await;
         }
 
         // === 6. Clean up ended sessions, schedule returns ===
@@ -1424,12 +1598,24 @@ async fn main() {
         if let Err(e) = producer.flush(Duration::from_secs(8)) {
             eprintln!("Flush error: {e}");
         }
+        while !deliveries.is_empty() {
+            record_delivery(&mut tally, deliveries.pop_front()).await;
+        }
         eprintln!("{}", tally.final_line());
     }
 
     // === Post-loop: flush and summary (backfill only) ===
     if args.backfill {
-        eprintln!("Backfill generation complete. Flushing Kafka producer...");
+        let reached_end = backfill_reached_end(sim_now, backfill_end_dt);
+        if reached_end {
+            eprintln!("Backfill generation complete. Flushing Kafka producer...");
+        } else {
+            eprintln!(
+                "Backfill stopped early at {} before target end {}. Flushing Kafka producer...",
+                sim_now.format("%Y-%m-%dT%H:%M:%SZ"),
+                backfill_end_dt.format("%Y-%m-%dT%H:%M:%SZ"),
+            );
+        }
         while !deliveries.is_empty() {
             record_delivery(&mut tally, deliveries.pop_front()).await;
         }
@@ -1437,14 +1623,18 @@ async fn main() {
         let elapsed = backfill_real_start.elapsed();
         let total_days = (backfill_end_dt - backfill_start_dt).num_days();
         eprintln!(
-            "Done: {} events over {} simulated days in {:.1}s ({:.0} events/s real throughput)",
-            total_events,
-            total_days,
-            elapsed.as_secs_f64(),
-            total_events as f64 / elapsed.as_secs_f64().max(0.001),
+            "{}",
+            backfill_done_line(
+                total_events,
+                total_days,
+                sim_now,
+                backfill_end_dt,
+                elapsed.as_secs_f64(),
+            )
         );
-        if tally.send_errors > 0 {
-            std::process::exit(1);
+        let code = backfill_exit_code(tally.send_errors, reached_end);
+        if code != 0 {
+            std::process::exit(code);
         }
     }
 }
@@ -1466,5 +1656,157 @@ mod tally_tests {
     #[test]
     fn an_idle_producer_reports_zeros() {
         assert_eq!(SendTally::default().final_line(), "final: sent=0 acknowledged=0 send_errors=0");
+    }
+
+    #[test]
+    fn early_backfill_stop_fails_and_done_reports_actual_reached_date() {
+        use super::{
+            backfill_done_line, backfill_exit_code, backfill_reached_end, parse_date,
+        };
+        let start = parse_date("2026-09-29");
+        let target_end = parse_date("2026-12-28");
+        let stopped_at = start + chrono::Duration::days(20) + chrono::Duration::hours(6);
+        assert!(!backfill_reached_end(stopped_at, target_end));
+        assert_eq!(backfill_exit_code(0, false), 1);
+        let done = backfill_done_line(1_000, 90, stopped_at, target_end, 12.3);
+        assert!(done.contains("reached=2026-10-19"), "{done}");
+        assert!(done.contains("target_end=2026-12-28"), "{done}");
+    }
+
+    #[test]
+    fn full_range_backfill_succeeds_and_done_reports_end_date() {
+        use super::{
+            backfill_done_line, backfill_exit_code, backfill_reached_end, parse_date,
+        };
+        let target_end = parse_date("2026-12-28");
+        assert!(backfill_reached_end(target_end, target_end));
+        assert_eq!(backfill_exit_code(0, true), 0);
+        assert_eq!(backfill_exit_code(1, true), 1);
+        let done = backfill_done_line(123_362_121, 90, target_end, target_end, 1518.5);
+        assert!(done.contains("reached=2026-12-28"), "{done}");
+        assert!(done.contains("target_end=2026-12-28"), "{done}");
+    }
+
+    #[test]
+    fn producer_options_defaults_changed_values_env_and_invalid_refused() {
+        use clap::Parser;
+        use super::{
+            Args, DEFAULT_BACKFILL_LINGER_MS, DEFAULT_BATCH_SIZE, DEFAULT_COMPRESSION_TYPE,
+            DEFAULT_LIVE_MESSAGE_TIMEOUT_MS, DEFAULT_MAX_IN_FLIGHT_REQUESTS,
+            DEFAULT_MAX_UNACKNOWLEDGED, DEFAULT_QUEUE_BUFFERING_MAX_KBYTES,
+            DEFAULT_QUEUE_BUFFERING_MAX_MESSAGES,
+        };
+
+        let defaults = Args::try_parse_from(["event-producer"]).expect("defaults parse");
+        assert_eq!(defaults.max_unacknowledged, DEFAULT_MAX_UNACKNOWLEDGED);
+        let config = defaults.producer_config();
+        assert_eq!(config.get("compression.type"), Some(DEFAULT_COMPRESSION_TYPE));
+        assert_eq!(config.get("batch.size"), Some(DEFAULT_BATCH_SIZE.to_string().as_str()));
+        assert_eq!(
+            config.get("queue.buffering.max.messages"),
+            Some(DEFAULT_QUEUE_BUFFERING_MAX_MESSAGES.to_string().as_str())
+        );
+        assert_eq!(
+            config.get("queue.buffering.max.kbytes"),
+            Some(DEFAULT_QUEUE_BUFFERING_MAX_KBYTES.to_string().as_str())
+        );
+        assert_eq!(
+            config.get("max.in.flight.requests.per.connection"),
+            Some(DEFAULT_MAX_IN_FLIGHT_REQUESTS.to_string().as_str())
+        );
+        assert_eq!(config.get("linger.ms"), None);
+        assert_eq!(
+            config.get("message.timeout.ms"),
+            Some(DEFAULT_LIVE_MESSAGE_TIMEOUT_MS.to_string().as_str())
+        );
+        assert_eq!(config.get("enable.idempotence"), None);
+
+        let backfill_defaults =
+            Args::try_parse_from(["event-producer", "--backfill"]).expect("backfill defaults");
+        let backfill_config = backfill_defaults.producer_config();
+        assert_eq!(
+            backfill_config.get("linger.ms"),
+            Some(DEFAULT_BACKFILL_LINGER_MS.to_string().as_str())
+        );
+        assert_eq!(backfill_config.get("message.timeout.ms"), None);
+        assert_eq!(backfill_config.get("enable.idempotence"), Some("true"));
+
+        let changed = Args::try_parse_from([
+            "event-producer",
+            "--max-unacknowledged",
+            "17",
+            "--batch-size",
+            "131072",
+            "--queue-buffering-max-messages",
+            "123",
+            "--queue-buffering-max-kbytes",
+            "456",
+            "--max-in-flight-requests",
+            "2",
+            "--linger-ms",
+            "7",
+            "--compression-type",
+            "zstd",
+            "--message-timeout-ms",
+            "9000",
+            "--backfill",
+        ])
+        .expect("changed options parse");
+        assert_eq!(changed.max_unacknowledged, 17);
+        let changed_config = changed.producer_config();
+        assert_eq!(changed_config.get("compression.type"), Some("zstd"));
+        assert_eq!(changed_config.get("batch.size"), Some("131072"));
+        assert_eq!(changed_config.get("queue.buffering.max.messages"), Some("123"));
+        assert_eq!(changed_config.get("queue.buffering.max.kbytes"), Some("456"));
+        assert_eq!(changed_config.get("max.in.flight.requests.per.connection"), Some("2"));
+        assert_eq!(changed_config.get("linger.ms"), Some("7"));
+        assert_eq!(changed_config.get("message.timeout.ms"), Some("9000"));
+        assert_eq!(changed_config.get("enable.idempotence"), Some("true"));
+
+        let env_pairs = [
+            ("EVENT_PRODUCER_MAX_UNACKNOWLEDGED", "19"),
+            ("EVENT_PRODUCER_BATCH_SIZE", "65536"),
+            ("EVENT_PRODUCER_QUEUE_BUFFERING_MAX_MESSAGES", "321"),
+            ("EVENT_PRODUCER_QUEUE_BUFFERING_MAX_KBYTES", "654"),
+            ("EVENT_PRODUCER_MAX_IN_FLIGHT_REQUESTS", "3"),
+            ("EVENT_PRODUCER_LINGER_MS", "11"),
+            ("EVENT_PRODUCER_COMPRESSION_TYPE", "snappy"),
+            ("EVENT_PRODUCER_MESSAGE_TIMEOUT_MS", "12000"),
+        ];
+        for (key, value) in env_pairs {
+            std::env::set_var(key, value);
+        }
+        let from_env = Args::try_parse_from(["event-producer"]);
+        for (key, _value) in env_pairs {
+            std::env::remove_var(key);
+        }
+        let from_env = from_env.expect("environment options parse");
+        assert_eq!(from_env.max_unacknowledged, 19);
+        let env_config = from_env.producer_config();
+        assert_eq!(env_config.get("batch.size"), Some("65536"));
+        assert_eq!(env_config.get("queue.buffering.max.messages"), Some("321"));
+        assert_eq!(env_config.get("queue.buffering.max.kbytes"), Some("654"));
+        assert_eq!(env_config.get("max.in.flight.requests.per.connection"), Some("3"));
+        assert_eq!(env_config.get("linger.ms"), Some("11"));
+        assert_eq!(env_config.get("compression.type"), Some("snappy"));
+        assert_eq!(env_config.get("message.timeout.ms"), Some("12000"));
+
+        for bad in [
+            vec!["event-producer", "--max-unacknowledged", "0"],
+            vec!["event-producer", "--batch-size", "0"],
+            vec!["event-producer", "--queue-buffering-max-messages", "0"],
+            vec!["event-producer", "--queue-buffering-max-kbytes", "0"],
+            vec!["event-producer", "--max-in-flight-requests", "0"],
+            vec!["event-producer", "--linger-ms", "-1"],
+            vec!["event-producer", "--message-timeout-ms", "0"],
+            vec!["event-producer", "--compression-type", "brotli"],
+            vec!["event-producer", "--batch-size", "not-a-number"],
+        ] {
+            assert!(Args::try_parse_from(bad.clone()).is_err(), "accepted {bad:?}");
+        }
+        std::env::set_var("EVENT_PRODUCER_QUEUE_BUFFERING_MAX_MESSAGES", "bad");
+        let bad_env = Args::try_parse_from(["event-producer"]);
+        std::env::remove_var("EVENT_PRODUCER_QUEUE_BUFFERING_MAX_MESSAGES");
+        assert!(bad_env.is_err());
     }
 }

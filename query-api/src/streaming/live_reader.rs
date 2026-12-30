@@ -20,24 +20,24 @@ pub(super) async fn when_subscribed<T>(
     sender: &broadcast::Sender<T>,
     brokers: &str,
     topic: &str,
+    stream_config: &super::config::StreamConfig,
 ) -> StreamConsumer {
     loop {
         while sender.receiver_count() == 0 {
             tokio::time::sleep(SUBSCRIBER_CHECK).await;
         }
+        let mut kafka = ClientConfig::new();
+        kafka
+            .set("bootstrap.servers", brokers)
+            // Required by the client; the group is never joined and nothing is committed.
+            .set("group.id", "query-api-live")
+            .set("auto.offset.reset", "latest")
+            .set("enable.auto.commit", "false")
+            .set("allow.auto.create.topics", "false")
+            .set("isolation.level", "read_committed");
+        stream_config.apply_live_reader(&mut kafka);
         let consumer: Arc<StreamConsumer> = Arc::new(
-            ClientConfig::new()
-                .set("bootstrap.servers", brokers)
-                // Required by the client; the group is never joined and nothing is committed.
-                .set("group.id", "query-api-live")
-                .set("auto.offset.reset", "latest")
-                .set("enable.auto.commit", "false")
-                .set("allow.auto.create.topics", "false")
-                .set("isolation.level", "read_committed")
-                .set("fetch.wait.max.ms", "500")
-                .set("fetch.min.bytes", "1024")
-                .set("queued.max.messages.kbytes", "4096")
-                .set("fetch.message.max.bytes", "524288")
+            kafka
                 .create()
                 .expect("failed to create Kafka consumer"),
         );

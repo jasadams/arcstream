@@ -3,7 +3,7 @@ use chrono::{DurationRound, NaiveDate, Utc};
 use serde::Deserialize;
 use std::sync::Arc;
 
-use crate::db::pinot::{parse_jsonl, PinotQuerier};
+use crate::db::flaredb_query::{parse_jsonl, FlareDBQuerier};
 use crate::schema::query_stats::QueryStatsCollector;
 
 #[derive(Enum, Copy, Clone, Eq, PartialEq)]
@@ -15,22 +15,27 @@ pub enum TimeRange {
 }
 
 impl TimeRange {
-    fn cutoff_timestamp(self) -> String {
-        let seconds: i64 = match self {
-            TimeRange::Day => 86_400,
+    fn window_seconds(self) -> i64 {
+        match self {
+            TimeRange::Day => 24 * 3_600,
             TimeRange::Week => 7 * 86_400,
             TimeRange::Month => 30 * 86_400,
             TimeRange::Quarter => 90 * 86_400,
-        };
-        let raw = Utc::now() - chrono::Duration::seconds(seconds);
-        let floored = match self {
-            TimeRange::Day => raw
-                .duration_trunc(chrono::Duration::hours(1))
-                .unwrap_or(raw),
-            _ => raw
-                .duration_trunc(chrono::Duration::days(1))
-                .unwrap_or(raw),
-        };
+        }
+    }
+
+    fn filter_bucket_seconds(self) -> i64 {
+        match self {
+            TimeRange::Day => 3_600,
+            _ => 86_400,
+        }
+    }
+
+    fn cutoff_timestamp(self) -> String {
+        let raw = Utc::now() - chrono::Duration::seconds(self.window_seconds());
+        let floored = raw
+            .duration_trunc(chrono::Duration::seconds(self.filter_bucket_seconds()))
+            .unwrap_or(raw);
         floored.format("%Y-%m-%d %H:%M:%S").to_string()
     }
 
@@ -58,12 +63,9 @@ impl TimeRange {
     }
 
     fn query_limit(self) -> u32 {
-        match self {
-            TimeRange::Day => 24,
-            TimeRange::Week => 7,
-            TimeRange::Month => 30,
-            TimeRange::Quarter => 90,
-        }
+        // Inclusive filter window: one more bucket than the window length so
+        // the newest bucket is not dropped and totals use the same filter.
+        (self.window_seconds() / self.filter_bucket_seconds() + 1) as u32
     }
 
     fn profiles_filter(self) -> String {
@@ -139,13 +141,13 @@ pub struct StatsQuery;
 #[Object]
 impl StatsQuery {
     async fn dashboard_stats(&self, ctx: &Context<'_>) -> async_graphql::Result<DashboardStats> {
-        let pinot = ctx.data::<Arc<dyn PinotQuerier>>()?;
+        let querier = ctx.data::<Arc<dyn FlareDBQuerier>>()?;
 
         let users_sql = "SELECT COUNT(*) AS total_users FROM profiles";
         let events_sql = "SELECT COUNT(*) AS total_events FROM events";
         let (users_result, events_result) = tokio::try_join!(
-            pinot.query_with_stats(users_sql),
-            pinot.query_with_stats(events_sql),
+            querier.query_with_stats(users_sql),
+            querier.query_with_stats(events_sql),
         )
         .map_err(async_graphql::Error::new)?;
 
@@ -177,7 +179,7 @@ impl StatsQuery {
         ctx: &Context<'_>,
         range: TimeRange,
     ) -> async_graphql::Result<AnalyticsSummary> {
-        let pinot = ctx.data::<Arc<dyn PinotQuerier>>()?;
+        let querier = ctx.data::<Arc<dyn FlareDBQuerier>>()?;
         let ef = range.events_filter();
         let sf = range.sessions_filter();
 
@@ -196,10 +198,10 @@ impl StatsQuery {
         );
 
         let (users_result, sessions_result, events_result, avg_duration_result) = tokio::try_join!(
-            pinot.query_with_stats(&users_sql),
-            pinot.query_with_stats(&sessions_sql),
-            pinot.query_with_stats(&events_sql),
-            pinot.query_with_stats(&avg_duration_sql),
+            querier.query_with_stats(&users_sql),
+            querier.query_with_stats(&sessions_sql),
+            querier.query_with_stats(&events_sql),
+            querier.query_with_stats(&avg_duration_sql),
         )
         .map_err(async_graphql::Error::new)?;
 
@@ -256,11 +258,12 @@ impl StatsQuery {
         ctx: &Context<'_>,
         range: TimeRange,
     ) -> async_graphql::Result<Vec<GroupedTimeSeriesPoint>> {
-        let pinot = ctx.data::<Arc<dyn PinotQuerier>>()?;
+        let querier = ctx.data::<Arc<dyn FlareDBQuerier>>()?;
         let filter = range.events_filter();
         let granularity = range.bucket_granularity();
         let time_col = range.events_time_column();
 
+        // Room for every event_type in each bucket of the inclusive window.
         let limit = range.query_limit() * 20;
         let sql = format!(
             "SELECT {time_col} AS time_bucket, \
@@ -273,7 +276,7 @@ impl StatsQuery {
              LIMIT {limit}"
         );
 
-        let result = pinot.query_with_stats(&sql).await.map_err(async_graphql::Error::new)?;
+        let result = querier.query_with_stats(&sql).await.map_err(async_graphql::Error::new)?;
         if let Ok(collector) = ctx.data::<Arc<QueryStatsCollector>>() {
             collector.push(&result);
         }
@@ -285,19 +288,25 @@ impl StatsQuery {
             value: f64,
         }
         let rows: Vec<Row> = parse_jsonl(&result.body);
-        let points: Vec<GroupedTimeSeriesPoint> = rows
-            .into_iter()
-            .map(|r| GroupedTimeSeriesPoint {
-                bucket: format_time_bucket(&r.time_bucket, granularity),
-                group: r.event_type,
-                value: r.value,
-            })
-            .collect();
-
         if matches!(range, TimeRange::Quarter) {
-            Ok(rollup_grouped_to_weekly(points))
+            let daily = rows
+                .into_iter()
+                .map(|r| GroupedTimeSeriesPoint {
+                    bucket: r.time_bucket,
+                    group: r.event_type,
+                    value: r.value,
+                })
+                .collect();
+            rollup_grouped_to_weekly(daily).map_err(async_graphql::Error::new)
         } else {
-            Ok(points)
+            Ok(rows
+                .into_iter()
+                .map(|r| GroupedTimeSeriesPoint {
+                    bucket: format_time_bucket(&r.time_bucket, granularity),
+                    group: r.event_type,
+                    value: r.value,
+                })
+                .collect())
         }
     }
 
@@ -306,7 +315,7 @@ impl StatsQuery {
         ctx: &Context<'_>,
         range: TimeRange,
     ) -> async_graphql::Result<Vec<TimeSeriesPoint>> {
-        let pinot = ctx.data::<Arc<dyn PinotQuerier>>()?;
+        let querier = ctx.data::<Arc<dyn FlareDBQuerier>>()?;
         let filter = range.events_filter();
         let granularity = range.bucket_granularity();
         let time_col = range.events_time_column();
@@ -322,7 +331,7 @@ impl StatsQuery {
              LIMIT {limit}"
         );
 
-        let result = pinot.query_with_stats(&sql).await.map_err(async_graphql::Error::new)?;
+        let result = querier.query_with_stats(&sql).await.map_err(async_graphql::Error::new)?;
         if let Ok(collector) = ctx.data::<Arc<QueryStatsCollector>>() {
             collector.push(&result);
         }
@@ -333,18 +342,20 @@ impl StatsQuery {
             value: f64,
         }
         let rows: Vec<Row> = parse_jsonl(&result.body);
-        let points: Vec<TimeSeriesPoint> = rows
-            .into_iter()
-            .map(|r| TimeSeriesPoint {
-                bucket: format_time_bucket(&r.time_bucket, granularity),
-                value: r.value,
-            })
-            .collect();
-
         if matches!(range, TimeRange::Quarter) {
-            Ok(rollup_to_weekly(points))
+            let daily = rows
+                .into_iter()
+                .map(|r| TimeSeriesPoint { bucket: r.time_bucket, value: r.value })
+                .collect();
+            rollup_to_weekly(daily).map_err(async_graphql::Error::new)
         } else {
-            Ok(points)
+            Ok(rows
+                .into_iter()
+                .map(|r| TimeSeriesPoint {
+                    bucket: format_time_bucket(&r.time_bucket, granularity),
+                    value: r.value,
+                })
+                .collect())
         }
     }
 
@@ -353,7 +364,7 @@ impl StatsQuery {
         ctx: &Context<'_>,
         range: TimeRange,
     ) -> async_graphql::Result<Vec<TimeSeriesPoint>> {
-        let pinot = ctx.data::<Arc<dyn PinotQuerier>>()?;
+        let querier = ctx.data::<Arc<dyn FlareDBQuerier>>()?;
         let filter = range.sessions_filter();
         let granularity = range.bucket_granularity();
         let time_col = range.sessions_time_column();
@@ -369,7 +380,7 @@ impl StatsQuery {
              LIMIT {limit}"
         );
 
-        let result = pinot.query_with_stats(&sql).await.map_err(async_graphql::Error::new)?;
+        let result = querier.query_with_stats(&sql).await.map_err(async_graphql::Error::new)?;
         if let Ok(collector) = ctx.data::<Arc<QueryStatsCollector>>() {
             collector.push(&result);
         }
@@ -380,18 +391,20 @@ impl StatsQuery {
             value: f64,
         }
         let rows: Vec<Row> = parse_jsonl(&result.body);
-        let points: Vec<TimeSeriesPoint> = rows
-            .into_iter()
-            .map(|r| TimeSeriesPoint {
-                bucket: format_time_bucket(&r.time_bucket, granularity),
-                value: r.value,
-            })
-            .collect();
-
         if matches!(range, TimeRange::Quarter) {
-            Ok(rollup_to_weekly(points))
+            let daily = rows
+                .into_iter()
+                .map(|r| TimeSeriesPoint { bucket: r.time_bucket, value: r.value })
+                .collect();
+            rollup_to_weekly(daily).map_err(async_graphql::Error::new)
         } else {
-            Ok(points)
+            Ok(rows
+                .into_iter()
+                .map(|r| TimeSeriesPoint {
+                    bucket: format_time_bucket(&r.time_bucket, granularity),
+                    value: r.value,
+                })
+                .collect())
         }
     }
 
@@ -400,7 +413,7 @@ impl StatsQuery {
         ctx: &Context<'_>,
         range: TimeRange,
     ) -> async_graphql::Result<Vec<TimeSeriesPoint>> {
-        let pinot = ctx.data::<Arc<dyn PinotQuerier>>()?;
+        let querier = ctx.data::<Arc<dyn FlareDBQuerier>>()?;
         let filter = range.sessions_filter();
         let granularity = range.bucket_granularity();
         let time_col = range.sessions_time_column();
@@ -416,7 +429,7 @@ impl StatsQuery {
              LIMIT {limit}"
         );
 
-        let result = pinot.query_with_stats(&sql).await.map_err(async_graphql::Error::new)?;
+        let result = querier.query_with_stats(&sql).await.map_err(async_graphql::Error::new)?;
         if let Ok(collector) = ctx.data::<Arc<QueryStatsCollector>>() {
             collector.push(&result);
         }
@@ -427,18 +440,23 @@ impl StatsQuery {
             value: f64,
         }
         let rows: Vec<Row> = parse_jsonl(&result.body);
-        let points: Vec<TimeSeriesPoint> = rows
-            .into_iter()
-            .map(|r| TimeSeriesPoint {
-                bucket: format_time_bucket(&r.time_bucket, granularity),
-                value: (r.value * 10.0).round() / 10.0,
-            })
-            .collect();
-
         if matches!(range, TimeRange::Quarter) {
-            Ok(rollup_avg_to_weekly(points))
+            let daily = rows
+                .into_iter()
+                .map(|r| TimeSeriesPoint {
+                    bucket: r.time_bucket,
+                    value: (r.value * 10.0).round() / 10.0,
+                })
+                .collect();
+            rollup_avg_to_weekly(daily).map_err(async_graphql::Error::new)
         } else {
-            Ok(points)
+            Ok(rows
+                .into_iter()
+                .map(|r| TimeSeriesPoint {
+                    bucket: format_time_bucket(&r.time_bucket, granularity),
+                    value: (r.value * 10.0).round() / 10.0,
+                })
+                .collect())
         }
     }
 
@@ -447,7 +465,7 @@ impl StatsQuery {
         ctx: &Context<'_>,
         range: TimeRange,
     ) -> async_graphql::Result<Vec<BreakdownRow>> {
-        let pinot = ctx.data::<Arc<dyn PinotQuerier>>()?;
+        let querier = ctx.data::<Arc<dyn FlareDBQuerier>>()?;
         let filter = range.events_filter();
 
         let sql = format!(
@@ -459,7 +477,7 @@ impl StatsQuery {
              LIMIT 10"
         );
 
-        let result = pinot.query_with_stats(&sql).await.map_err(async_graphql::Error::new)?;
+        let result = querier.query_with_stats(&sql).await.map_err(async_graphql::Error::new)?;
         if let Ok(collector) = ctx.data::<Arc<QueryStatsCollector>>() {
             collector.push(&result);
         }
@@ -471,7 +489,7 @@ impl StatsQuery {
         ctx: &Context<'_>,
         range: TimeRange,
     ) -> async_graphql::Result<Vec<BreakdownRow>> {
-        let pinot = ctx.data::<Arc<dyn PinotQuerier>>()?;
+        let querier = ctx.data::<Arc<dyn FlareDBQuerier>>()?;
         let filter = range.events_filter();
 
         let sql = format!(
@@ -482,7 +500,7 @@ impl StatsQuery {
              ORDER BY value DESC"
         );
 
-        let result = pinot.query_with_stats(&sql).await.map_err(async_graphql::Error::new)?;
+        let result = querier.query_with_stats(&sql).await.map_err(async_graphql::Error::new)?;
         if let Ok(collector) = ctx.data::<Arc<QueryStatsCollector>>() {
             collector.push(&result);
         }
@@ -494,7 +512,7 @@ impl StatsQuery {
         ctx: &Context<'_>,
         range: TimeRange,
     ) -> async_graphql::Result<Vec<BreakdownRow>> {
-        let pinot = ctx.data::<Arc<dyn PinotQuerier>>()?;
+        let querier = ctx.data::<Arc<dyn FlareDBQuerier>>()?;
         let filter = range.events_filter();
 
         let sql = format!(
@@ -506,7 +524,7 @@ impl StatsQuery {
              LIMIT 10"
         );
 
-        let result = pinot.query_with_stats(&sql).await.map_err(async_graphql::Error::new)?;
+        let result = querier.query_with_stats(&sql).await.map_err(async_graphql::Error::new)?;
         if let Ok(collector) = ctx.data::<Arc<QueryStatsCollector>>() {
             collector.push(&result);
         }
@@ -518,7 +536,7 @@ impl StatsQuery {
         ctx: &Context<'_>,
         range: TimeRange,
     ) -> async_graphql::Result<Vec<BreakdownRow>> {
-        let pinot = ctx.data::<Arc<dyn PinotQuerier>>()?;
+        let querier = ctx.data::<Arc<dyn FlareDBQuerier>>()?;
         let filter = range.events_filter();
 
         let sql = format!(
@@ -530,7 +548,7 @@ impl StatsQuery {
              LIMIT 10"
         );
 
-        let result = pinot.query_with_stats(&sql).await.map_err(async_graphql::Error::new)?;
+        let result = querier.query_with_stats(&sql).await.map_err(async_graphql::Error::new)?;
         if let Ok(collector) = ctx.data::<Arc<QueryStatsCollector>>() {
             collector.push(&result);
         }
@@ -569,71 +587,74 @@ fn format_time_bucket(bucket: &str, granularity: &str) -> String {
     }
 }
 
-fn rollup_to_weekly(daily_points: Vec<TimeSeriesPoint>) -> Vec<TimeSeriesPoint> {
+fn parse_date_bucket(bucket: &str) -> Result<NaiveDate, String> {
+    let date = bucket.get(..10).unwrap_or(bucket);
+    NaiveDate::parse_from_str(date, "%Y-%m-%d")
+        .map_err(|_| format!("unreadable date bucket {bucket:?}"))
+}
+
+fn week_start(date: NaiveDate) -> Result<NaiveDate, String> {
+    use chrono::Datelike;
+    let iso = date.iso_week();
+    NaiveDate::from_isoywd_opt(iso.year(), iso.week(), chrono::Weekday::Mon)
+        .ok_or_else(|| format!("invalid ISO week for date {date}"))
+}
+
+fn rollup_to_weekly(daily_points: Vec<TimeSeriesPoint>) -> Result<Vec<TimeSeriesPoint>, String> {
     use std::collections::BTreeMap;
 
     let mut weeks: BTreeMap<NaiveDate, f64> = BTreeMap::new();
     for p in daily_points {
-        let week_start = parse_bucket_to_week_start(&p.bucket);
-        *weeks.entry(week_start).or_default() += p.value;
+        let date = parse_date_bucket(&p.bucket)?;
+        let start = week_start(date)?;
+        *weeks.entry(start).or_default() += p.value;
     }
-    weeks
+    Ok(weeks
         .into_iter()
         .map(|(date, value)| TimeSeriesPoint {
             bucket: date.format("%b %d").to_string(),
             value,
         })
-        .collect()
+        .collect())
 }
 
 fn rollup_grouped_to_weekly(
     daily_points: Vec<GroupedTimeSeriesPoint>,
-) -> Vec<GroupedTimeSeriesPoint> {
+) -> Result<Vec<GroupedTimeSeriesPoint>, String> {
     use std::collections::BTreeMap;
 
     let mut weeks: BTreeMap<(NaiveDate, String), f64> = BTreeMap::new();
     for p in daily_points {
-        let week_start = parse_bucket_to_week_start(&p.bucket);
-        *weeks.entry((week_start, p.group)).or_default() += p.value;
+        let date = parse_date_bucket(&p.bucket)?;
+        let start = week_start(date)?;
+        *weeks.entry((start, p.group)).or_default() += p.value;
     }
-    weeks
+    Ok(weeks
         .into_iter()
         .map(|((date, group), value)| GroupedTimeSeriesPoint {
             bucket: date.format("%b %d").to_string(),
             group,
             value,
         })
-        .collect()
+        .collect())
 }
 
-fn rollup_avg_to_weekly(daily_points: Vec<TimeSeriesPoint>) -> Vec<TimeSeriesPoint> {
+fn rollup_avg_to_weekly(daily_points: Vec<TimeSeriesPoint>) -> Result<Vec<TimeSeriesPoint>, String> {
     use std::collections::BTreeMap;
 
     let mut weeks: BTreeMap<NaiveDate, (f64, usize)> = BTreeMap::new();
     for p in daily_points {
-        let week_start = parse_bucket_to_week_start(&p.bucket);
-        let entry = weeks.entry(week_start).or_default();
+        let date = parse_date_bucket(&p.bucket)?;
+        let start = week_start(date)?;
+        let entry = weeks.entry(start).or_default();
         entry.0 += p.value;
         entry.1 += 1;
     }
-    weeks
+    Ok(weeks
         .into_iter()
         .map(|(date, (sum, count))| TimeSeriesPoint {
             bucket: date.format("%b %d").to_string(),
             value: ((sum / count as f64) * 10.0).round() / 10.0,
         })
-        .collect()
-}
-
-fn parse_bucket_to_week_start(bucket: &str) -> NaiveDate {
-    use chrono::Datelike;
-
-    NaiveDate::parse_from_str(bucket, "%b %d")
-        .or_else(|_| NaiveDate::parse_from_str(&format!("{} 2026", bucket), "%b %d %Y"))
-        .map(|d| {
-            let iso = d.iso_week();
-            NaiveDate::from_isoywd_opt(iso.year(), iso.week(), chrono::Weekday::Mon)
-                .unwrap_or(d)
-        })
-        .unwrap_or_else(|_| chrono::Utc::now().date_naive())
+        .collect())
 }

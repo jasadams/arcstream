@@ -2,7 +2,7 @@ use async_graphql::{Context, Object, SimpleObject};
 use serde::Deserialize;
 use std::sync::Arc;
 
-use crate::db::pinot::{parse_jsonl, sanitize_input, PinotQuerier};
+use crate::db::flaredb_query::{parse_jsonl, sanitize_input, FlareDBQuerier};
 use crate::db::LiveProfileProvider;
 use crate::schema::event::Event;
 use crate::schema::live_profile::LiveProfile;
@@ -163,7 +163,7 @@ impl UserProfile {
         ctx: &Context<'_>,
         #[graphql(default = 50)] limit: i32,
     ) -> async_graphql::Result<Vec<Event>> {
-        let pinot = ctx.data::<Arc<dyn PinotQuerier>>()?;
+        let querier = ctx.data::<Arc<dyn FlareDBQuerier>>()?;
         let safe_id = sanitize_input(&self.canonical_id)
             .map_err(async_graphql::Error::new)?;
         let safe_tenant = sanitize_input(&self.tenant_id)
@@ -178,7 +178,7 @@ impl UserProfile {
              ORDER BY event_time DESC LIMIT {limit}"
         );
 
-        let body = pinot.query(&sql).await.map_err(async_graphql::Error::new)?;
+        let body = querier.query(&sql).await.map_err(async_graphql::Error::new)?;
         Ok(parse_jsonl(&body))
     }
 }

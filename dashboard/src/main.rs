@@ -13,7 +13,7 @@ async fn main() {
 
     let app_state = AppState {
         query_api_url: std::env::var("QUERY_API_URL")
-            .unwrap_or_else(|_| "http://query-api.data-pipeline.svc.cluster.local:8080/graphql".into()),
+            .unwrap_or_else(|_| "http://query-api:8080/graphql".into()),
         http: reqwest::Client::new(),
     };
 

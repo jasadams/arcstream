@@ -4,8 +4,8 @@
 // once both have delivered; exits 1 on a protocol error, a malformed payload, or when either
 // is missing after TIMEOUT_MS. The event producer must be running.
 //
-//   node koral/subscription-check.mjs [ws://localhost:8080/graphql/ws]
-const url = process.argv[2] ?? "ws://localhost:8080/graphql/ws";
+//   node koral/subscription-check.mjs [ws://localhost:3000/graphql/ws]
+const url = process.argv[2] ?? "ws://localhost:3000/graphql/ws";
 const timeoutMs = Number(process.env.TIMEOUT_MS ?? 60000);
 const fail = (message) => { console.error(`FAILED: ${message}`); process.exit(1); };
 

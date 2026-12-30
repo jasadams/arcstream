@@ -4,16 +4,50 @@ use leptos_router::components::A;
 use leptos_router::hooks::use_params_map;
 use crate::components::avatar::marble_avatar_svg;
 use crate::components::petname::petname;
-use crate::components::event_list::{event_type_label, event_type_class};
+use crate::components::event_list::{event_type_class, event_type_label, merge_history, EventEntry};
 use crate::components::relative_time::RelativeTime;
 use crate::components::stats_bar::RollingCounter;
 use crate::server::api::{get_live_profile, get_events, EventRow, LiveProfile};
 use crate::util::*;
 
-type TimelineEntry = (String, RwSignal<EventRow>, RwSignal<bool>);
+type TimelineEntry = EventEntry;
 
+/// Adds stored history to the timeline without dropping live events that arrived
+/// first, and drops rows belonging to a previously visited profile.
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+fn merge_timeline(
+    entries: &mut Vec<TimelineEntry>,
+    tenant: &str,
+    canonical: &str,
+    fetched: Vec<EventRow>,
+) {
+    entries.retain(|(_, event, _)| {
+        event.tenant_id == tenant && event.canonical_id == canonical
+    });
+    let fetched = fetched
+        .into_iter()
+        .filter(|event| event.tenant_id == tenant && event.canonical_id == canonical)
+        .collect();
+    merge_history(entries, fetched);
+}
+
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
 fn same_profile(tenant: &str, canonical: &str, incoming_tenant: &str, incoming_canonical: &str) -> bool {
     tenant == incoming_tenant && canonical == incoming_canonical
+}
+
+/// The profile shown for the current route: latest live update if it belongs
+/// here, otherwise the fetched profile only if it belongs here too.
+fn profile_for_route(
+    live: Option<LiveProfile>,
+    fetched: Option<LiveProfile>,
+    tenant: &str,
+    canonical: &str,
+) -> Option<LiveProfile> {
+    live.filter(|p| same_profile(tenant, canonical, &p.tenant_id, &p.canonical_id))
+        .or_else(|| {
+            fetched.filter(|p| same_profile(tenant, canonical, &p.tenant_id, &p.canonical_id))
+        })
 }
 
 fn format_completed_duration(value: Option<f64>) -> String {
@@ -53,25 +87,37 @@ pub fn UserDetailPage() -> impl IntoView {
         use std::rc::Rc;
         use std::cell::RefCell;
         use crate::websocket::{ProfileStream, EventStream, WsHandle};
-        use crate::components::event_list::unique_events;
 
         let (live_profile, set_live_profile) = signal(Option::<LiveProfile>::None);
         let (live_events, set_live_events) = signal(Vec::<TimelineEntry>::new());
 
         Effect::new(move || {
+            let tenant = tenant_id();
+            let canonical = canonical_id();
+            set_live_profile.update(|current| {
+                if current.as_ref().is_some_and(|p| {
+                    !same_profile(&tenant, &canonical, &p.tenant_id, &p.canonical_id)
+                }) {
+                    *current = None;
+                }
+            });
             if let Some(Ok(Some(p))) = profile.get() {
-                set_live_profile.set(Some(p));
+                if same_profile(&tenant, &canonical, &p.tenant_id, &p.canonical_id) {
+                    set_live_profile.set(Some(p));
+                }
             }
         });
 
         Effect::new(move || {
-            if let Some(Ok(fetched)) = events.get() {
-                let entries: Vec<TimelineEntry> = unique_events(fetched).into_iter().map(|e| {
-                    let eid = e.event_id.clone();
-                    (eid, RwSignal::new(e), RwSignal::new(false))
-                }).collect();
-                set_live_events.set(entries);
-            }
+            let tenant = tenant_id();
+            let canonical = canonical_id();
+            let fetched = events.get();
+            set_live_events.update(|entries| match fetched {
+                Some(Ok(fetched)) => merge_timeline(entries, &tenant, &canonical, fetched),
+                _ => entries.retain(|(_, event, _)| {
+                    event.tenant_id == tenant && event.canonical_id == canonical
+                }),
+            });
         });
 
         let profile_signal = expect_context::<ProfileStream>().0;
@@ -105,7 +151,7 @@ pub fn UserDetailPage() -> impl IntoView {
                 };
                 set_live_events.update(|current| {
                     if !current.iter().any(|(id, _, _)| *id == eid) {
-                        current.insert(0, (eid, RwSignal::new(row), RwSignal::new(true)));
+                        current.insert(0, (eid, row, ArcRwSignal::new(true)));
                     }
                 });
             }
@@ -152,8 +198,14 @@ pub fn UserDetailPage() -> impl IntoView {
     let feature_uses = RwSignal::new(0u64);
 
     let profile_data = Memo::new(move |_| {
-        live_profile.get()
-            .or_else(|| profile.get().and_then(|r| r.ok()).flatten())
+        let tenant = tenant_id();
+        let canonical = canonical_id();
+        profile_for_route(
+            live_profile.get(),
+            profile.get().and_then(|r| r.ok()).flatten(),
+            &tenant,
+            &canonical,
+        )
     });
 
     Effect::new(move || {
@@ -165,6 +217,14 @@ pub fn UserDetailPage() -> impl IntoView {
             clicks.set(p.clicks);
             logins.set(p.logins);
             feature_uses.set(p.feature_uses);
+        } else {
+            total_events.set(0);
+            events_7d.set(0);
+            avg_session.set(None);
+            page_views.set(0);
+            clicks.set(0);
+            logins.set(0);
+            feature_uses.set(0);
         }
     });
 
@@ -377,17 +437,18 @@ pub fn UserDetailPage() -> impl IntoView {
 
 #[component]
 fn TimelineItemView(
-    event: RwSignal<EventRow>,
-    is_new: RwSignal<bool>,
+    event: EventRow,
+    is_new: ArcRwSignal<bool>,
 ) -> impl IntoView {
-    let e = event.get_untracked();
+    let e = event;
     let event_time = e.event_time.clone();
     let icon_svg = device_svg(&e.device_type);
     let event_href = format!("/events/{}/{}/{}?t={}", e.tenant_id, e.canonical_id, e.event_id, &e.event_time[..10.min(e.event_time.len())]);
+    let is_new_class = is_new.clone();
 
     view! {
         <div
-            class=move || if is_new.get() { "timeline-item timeline-item-new" } else { "timeline-item" }
+            class=move || if is_new_class.get() { "timeline-item timeline-item-new" } else { "timeline-item" }
             on:animationend=move |_| { is_new.set(false); }
         >
             <A href=event_href>
@@ -409,7 +470,11 @@ fn TimelineItemView(
 
 #[cfg(test)]
 mod completed_duration_tests {
-    use super::{format_completed_duration, same_profile};
+    use super::{
+        format_completed_duration, merge_timeline, profile_for_route, same_profile,
+        ArcRwSignal, EventRow, LiveProfile, TimelineEntry,
+    };
+    use leptos::prelude::GetUntracked;
 
     #[test]
     fn shared_profile_and_event_streams_require_tenant_and_person_match() {
@@ -423,5 +488,64 @@ mod completed_duration_tests {
         assert_eq!(format_completed_duration(None), "—");
         assert_eq!(format_completed_duration(Some(0.0)), "0s");
         assert_eq!(format_completed_duration(Some(2.125)), "2.125s");
+    }
+
+    fn event(id: &str, canonical: &str, tenant: &str, second: u32) -> EventRow {
+        serde_json::from_value(serde_json::json!({
+            "eventId": id, "eventType": "click", "tenantId": tenant,
+            "eventTime": format!("2026-01-01 00:00:{second:02}.000"),
+            "canonicalId": canonical, "anonymousId": "a", "userId": "", "pageUrl": "/",
+            "deviceType": "mobile", "browser": "Safari", "country": "AU"
+        }))
+        .expect("event")
+    }
+
+    fn live(event: EventRow) -> TimelineEntry {
+        (event.event_id.clone(), event, ArcRwSignal::new(true))
+    }
+
+    fn profile(tenant: &str, canonical: &str) -> LiveProfile {
+        serde_json::from_value(serde_json::json!({
+            "tenantId": tenant, "canonicalId": canonical, "totalEvents": 3
+        }))
+        .expect("profile")
+    }
+
+    #[test]
+    fn profile_for_route_drops_previous_profile_header() {
+        let old = profile("t", "old");
+        assert!(profile_for_route(Some(old.clone()), None, "t", "new").is_none());
+        assert!(profile_for_route(None, Some(old.clone()), "t", "new").is_none());
+        let current = profile("t", "new");
+        let shown = profile_for_route(Some(old), Some(current.clone()), "t", "new")
+            .expect("current profile");
+        assert_eq!(shown.canonical_id, "new");
+        assert_eq!(shown.total_events, 3);
+    }
+
+    #[test]
+    fn stored_history_keeps_live_rows_and_drops_other_profiles() {
+        let mut entries = vec![
+            live(event("newest", "person", "t", 30)),
+            live(event("both", "person", "t", 20)),
+            live(event("other", "someone-else", "t", 25)),
+        ];
+        merge_timeline(
+            &mut entries,
+            "t",
+            "person",
+            vec![
+                event("both", "person", "t", 20),
+                event("older", "person", "t", 10),
+                event("older", "person", "t", 10),
+                event("stale", "someone-else", "t", 40),
+                event("stale-tenant", "person", "other-tenant", 41),
+            ],
+        );
+        let ids: Vec<&str> = entries.iter().map(|(id, _, _)| id.as_str()).collect();
+        assert_eq!(ids, ["newest", "both", "older"]);
+        assert!(entries[0].2.get_untracked());
+        assert!(entries[1].2.get_untracked());
+        assert!(!entries[2].2.get_untracked());
     }
 }

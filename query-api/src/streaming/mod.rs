@@ -1,3 +1,4 @@
+pub(crate) mod config;
 pub mod consumer;
 pub mod event_consumer;
 mod live_reader;

@@ -1,8 +1,9 @@
-# Arcstream on Kascada and Koral
+# Arcstream on Kascada, Koral and FlareDB
 
-The same pipeline as the Flink stack, without Java: [Kascada](https://github.com/jasadams/kascada)
-in place of Redpanda and [Koral](https://github.com/jasadams/koral) SQL jobs in place of the
-Flink jobs. `docker-compose.koral.yml` overlays `docker-compose.yml`.
+[Kascada](https://github.com/jasadams/kascada) is the Kafka-compatible event log,
+[Koral](https://github.com/jasadams/koral) runs the SQL jobs, and
+[FlareDB](https://github.com/jasadams/flaredb) answers the analytics queries.
+`docker-compose.koral.yml` overlays `docker-compose.yml`.
 
 | Job | Reads | Writes |
 | --- | --- | --- |
@@ -18,31 +19,46 @@ profile-updates.
 
 ## Run it
 
-Build the Kascada and Koral images from their repositories (they are not published yet):
+From the repository root, `deploy/install.sh` downloads the Compose files, SQL jobs and configuration,
+starts the pinned images, and waits for live data. From `deploy/` directly, with Docker Compose:
 
 ```bash
-(cd ../kascada && docker build -t kascada:main .)
-(cd ../koral && docker build -t koral:main .)
+docker compose --env-file .env -f docker-compose.yml -f docker-compose.koral.yml up -d
 ```
 
-Then, from `deploy/`:
+The engine images are pinned by digest in `deploy/.env`; the application images use the
+`ARCSTREAM_VERSION` image tag (`sha-<full commit SHA>`) there. Each Koral job runs in its
+own container with its checkpoints on its own volume; a job whose input topic does not exist
+yet waits for it.
+The dashboard's Dockerfile builds an x86_64 musl binary, so it builds and runs as
+`linux/amd64` (emulated on Apple silicon, so a local build is slow).
 
-```bash
-docker compose -f docker-compose.yml -f docker-compose.koral.yml up -d --build
-```
+The FlareDB image keeps its data under `/data`: a volume written by an incompatible engine
+version or different table layout does not carry over, so start with fresh volumes (`down -v`)
+if reusing them. A job's checkpoints are tied to its SQL, so also use fresh volumes after
+changing a job's SQL.
 
-`--build` builds the query API, the dashboard and the event producer from this checkout: the released query API
-predates the 22-field profile, the released dashboard asks for fields the current query API no longer has,
-and the released event producer does not print the final line the crash test counts. The dashboard's Dockerfile builds an x86_64 musl binary, so it
-builds and runs as `linux/amd64` (emulated on Apple silicon, so the first build is slow). Set
-`KASCADA_IMAGE` and `KORAL_IMAGE` to use other image names. Each Koral job runs in its own
-container with its checkpoints on its own volume; a job whose input topic does not exist yet
-waits for it.
+The profiles job runs with `KORAL_MINI_BATCH_ENABLED=true` so that it keeps up with its input.
 
-The FlareDB image keeps its tables in an Iceberg catalog under `/data`: a `flaredb-data` volume
-written by the October image (used by the Flink stack) does not carry over, so start this stack
-with fresh volumes (`down -v`) if it shared them. A job's checkpoints are tied to its SQL, so
-also use fresh volumes after changing a job's SQL.
+### Query API environment
+
+The query API is configured with environment variables (the Compose file sets `FLAREDB_URL`, `KAFKA_BROKERS` and `ENABLE_PLAYGROUND`):
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `FLAREDB_URL` | `http://flaredb:8099` | FlareDB HTTP endpoint |
+| `KAFKA_BROKERS` | `kascada:9092` | Kafka broker address |
+| `PORT` | `8080` | HTTP/WebSocket listen port |
+| `ENABLE_PLAYGROUND` | `false` | Serve `/graphql/playground` when `1`/`true` |
+| `KAFKA_EVENTS_TOPIC` | `unified-events` | Live-events topic |
+| `KAFKA_PROFILES_TOPIC` | `profile-updates` | Live-profile-updates topic |
+| `KAFKA_FETCH_WAIT_MAX_MS` | `500` (live updates), `200` (topic feed) | Kafka `fetch.wait.max.ms` (1-60000) |
+| `KAFKA_FETCH_MIN_BYTES` | `1024` (live updates), `1` (topic feed) | Kafka `fetch.min.bytes` (1-16777216) |
+| `KAFKA_FETCH_MESSAGE_MAX_BYTES` | `524288` | Kafka `fetch.message.max.bytes` (1-104857600) |
+| `KAFKA_QUEUED_MAX_MESSAGES_KBYTES` | `4096` | Kafka `queued.max.messages.kbytes` read-ahead (1-1048576) |
+| `KAFKA_MAX_EVENTS_PER_FLUSH` | `5` | Maximum live events held per flush (1-1000) |
+
+Out-of-range values are refused at start-up with a clear error message.
 
 ## Crash test
 
@@ -58,9 +74,10 @@ restarts the profile job, then the identity and unified jobs, then the sessions 
 `koral/subscription-check.mjs`, stops the producer and waits `DRAIN` seconds (default 120).
 
 `subscription-check.mjs` (Node 22 or newer) subscribes to the query API's `profileUpdates` and `liveEvents` over
-`graphql-transport-ws` at `ws://localhost:8080/graphql/ws` and succeeds when both have delivered; it needs the producer running.
+`graphql-transport-ws` at `ws://localhost:3000/graphql/ws` and succeeds when both have delivered; it needs the producer running.
 
-`verify.py` (`KORAL_IMAGE` and `FLAREDB_URL` name the Koral image and FlareDB) checks:
+`verify.py` (`KORAL_IMAGE` names the Koral image and `KORAL_MINI_BATCH_ENABLED` the profiles
+reference run's setting, both defaulting to the values in `deploy/.env`; `FLAREDB_URL` defaults to `http://localhost:8099`, which Compose publishes on localhost) checks:
 
 1. Every raw event's `event_id` is in unified-events and every unified event has a raw event.
 2. The last profile per user in profile-updates equals the last profile of a fresh,
@@ -87,8 +104,8 @@ requires both `profileUpdates` and `liveEvents` to deliver.
 
 This stack run does not exercise identity merges: the producer rarely makes one in a short run
 (see `identity-merges` staying empty). Koral's `tests/it/identity.rs` checks an earlier, longer
-form of the identity SQL against a Flink oracle and across a restart, and its `tests/it/kafka.rs`
-runs the merges SQL on a few sample rows.
+form of the identity SQL against its reference results and across a restart, and its
+`tests/it/kafka.rs` runs the merges SQL on a few sample rows.
 
 The current identity, sessions and profiles SQL were checked for crash recovery, each job on its
 own. Each was killed with `kill -9` four times partway through about 127,000 events, restarted on

@@ -40,7 +40,7 @@ kill_and_start kascada
 step "settle: the producer keeps writing for ${SETTLE:-2400}s so sessions close"
 sleep "${SETTLE:-2400}"
 step "live subscription check"
-node koral/subscription-check.mjs
+node koral/subscription-check.mjs "${WS_URL:-ws://localhost:3000/graphql/ws}"
 step "stop event-producer"
 "${compose[@]}" stop event-producer >/dev/null
 step "drain"

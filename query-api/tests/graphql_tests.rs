@@ -1,6 +1,6 @@
 use async_graphql::{EmptyMutation, Schema};
 use async_trait::async_trait;
-use query_api::db::pinot::{parse_jsonl, sanitize_input, sanitize_timestamp, PinotQuerier};
+use query_api::db::flaredb_query::{parse_jsonl, sanitize_input, sanitize_timestamp, FlareDBQuerier};
 use query_api::db::LiveProfileProvider;
 use query_api::schema::subscription::SubscriptionRoot;
 use query_api::schema::QueryRoot;
@@ -9,12 +9,12 @@ use serde::Deserialize;
 use std::sync::Arc;
 use tokio::sync::broadcast;
 
-struct TestPinot {
+struct TestQuerier {
     handler: Box<dyn Fn(&str) -> Result<String, String> + Send + Sync>,
 }
 
 #[async_trait]
-impl PinotQuerier for TestPinot {
+impl FlareDBQuerier for TestQuerier {
     async fn query(&self, sql: &str) -> Result<String, String> {
         (self.handler)(sql)
     }
@@ -36,11 +36,11 @@ impl LiveProfileProvider for TestProfileProvider {
 }
 
 fn build_schema(
-    pinot: impl Fn(&str) -> Result<String, String> + Send + Sync + 'static,
+    querier: impl Fn(&str) -> Result<String, String> + Send + Sync + 'static,
     profile_provider: impl Fn(&str, &str) -> Result<Option<String>, String> + Send + Sync + 'static,
 ) -> Schema<QueryRoot, EmptyMutation, SubscriptionRoot> {
-    let pinot: Arc<dyn PinotQuerier> = Arc::new(TestPinot {
-        handler: Box::new(pinot),
+    let querier: Arc<dyn FlareDBQuerier> = Arc::new(TestQuerier {
+        handler: Box::new(querier),
     });
     let profiles: Arc<dyn LiveProfileProvider> = Arc::new(TestProfileProvider {
         handler: Box::new(profile_provider),
@@ -48,7 +48,7 @@ fn build_schema(
     let (tx, _) = broadcast::channel::<ProfileUpdateMessage>(16);
 
     Schema::build(QueryRoot::default(), EmptyMutation, SubscriptionRoot)
-        .data(pinot)
+        .data(querier)
         .data(profiles)
         .data(tx)
         .limit_depth(5)
@@ -741,9 +741,9 @@ mod schema_tests {
     }
 
     #[tokio::test]
-    async fn pinot_error_propagates() {
+    async fn flaredb_error_propagates() {
         let schema = build_schema(
-            |_| Err("Pinot error: connection refused".into()),
+            |_| Err("FlareDB error: connection refused".into()),
             no_profile,
         );
 
@@ -854,8 +854,166 @@ mod schema_tests {
     }
 
     #[tokio::test]
+    async fn every_range_and_chart_keeps_newest_bucket() {
+        let start = chrono::NaiveDate::from_ymd_opt(2026, 10, 6).unwrap();
+        let cases: [(&str, usize, String, String); 4] = [
+            ("DAY", 25, "2026-05-26".into(), "00:00".into()),
+            ("WEEK", 8, "2026-12-21".into(), "Dec 28".into()),
+            ("MONTH", 31, "2027-01-01".into(), "Jan 31".into()),
+            ("QUARTER", 91, start.format("%Y-%m-%d").to_string(), "Jan 04".into()),
+        ];
+        for (range, count, first, newest_label) in cases {
+            let buckets: Vec<String> = if range == "DAY" {
+                (0..count)
+                    .map(|i| {
+                        if i < 24 {
+                            format!("2026-05-26 {i:02}")
+                        } else {
+                            "2026-05-27 00".to_string()
+                        }
+                    })
+                    .collect()
+            } else {
+                let first_date = chrono::NaiveDate::parse_from_str(&first, "%Y-%m-%d").unwrap();
+                (0..count)
+                    .map(|i| (first_date + chrono::Duration::days(i as i64))
+                        .format("%Y-%m-%d").to_string())
+                    .collect()
+            };
+            let schema = build_schema(
+                move |sql| {
+                    let limit = sql
+                        .rsplit("LIMIT ")
+                        .next()
+                        .and_then(|tail| tail.split_whitespace().next())
+                        .and_then(|value| value.parse::<usize>().ok())
+                        .unwrap_or(usize::MAX);
+                    if sql.contains("event_type") {
+                        let mut rows = Vec::new();
+                        for (i, b) in buckets.iter().enumerate() {
+                            for kind in 0..20 {
+                                rows.push(format!(
+                                    r#"{{"time_bucket":"{b}","event_type":"type{kind}","value":{}}}"#,
+                                    i + 1));
+                            }
+                        }
+                        rows.truncate(limit);
+                        return Ok(rows.join("\n"));
+                    }
+                    if sql.contains("DISTINCTCOUNTHLL") || sql.contains("COUNT(*) AS value")
+                        || sql.contains("AVG(duration_sec)")
+                    {
+                        let rows: Vec<String> = buckets
+                            .iter()
+                            .enumerate()
+                            .map(|(i, b)| format!(
+                                r#"{{"time_bucket":"{b}","value":{}}}"#, i + 1))
+                            .collect();
+                        return Ok(rows.into_iter().take(limit).collect::<Vec<_>>().join("\n"));
+                    }
+                    Ok("".into())
+                },
+                no_profile,
+            );
+            for (query, key) in [
+                ("eventsOverTime", "eventsOverTime"),
+                ("usersOverTime", "usersOverTime"),
+                ("sessionsOverTime", "sessionsOverTime"),
+                ("avgSessionDuration", "avgSessionDuration"),
+            ] {
+                let gql = format!("{{ {query}(range: {range}) {{ bucket value }} }}");
+                let resp = schema.execute(&gql).await;
+                assert!(resp.errors.is_empty(), "{range} {query}: {:?}", resp.errors);
+                let data = resp.data.into_json().unwrap();
+                let points = data[key].as_array().unwrap();
+                let last = points.last().expect("at least one point");
+                assert_eq!(last["bucket"], newest_label, "{range} {query}");
+                assert_eq!(last["value"], count as f64, "{range} {query}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn quarter_rollups_group_full_dates_across_year_boundary() {
+        let dates: Vec<String> = (0..21)
+            .map(|offset| {
+                let start = chrono::NaiveDate::from_ymd_opt(2026, 12, 21).unwrap();
+                (start + chrono::Duration::days(offset))
+                    .format("%Y-%m-%d")
+                    .to_string()
+            })
+            .collect();
+        let schema = build_schema(
+            move |sql| {
+                if sql.contains("event_type") {
+                    return Ok(dates
+                        .iter()
+                        .map(|d| format!(
+                            r#"{{"time_bucket":"{d}","event_type":"page_view","value":1}}"#))
+                        .collect::<Vec<_>>()
+                        .join("\n"));
+                }
+                if sql.contains("DISTINCTCOUNTHLL") || sql.contains("COUNT(*) AS value") {
+                    return Ok(dates
+                        .iter()
+                        .map(|d| format!(
+                            r#"{{"time_bucket":"{d}","value":1}}"#))
+                        .collect::<Vec<_>>()
+                        .join("\n"));
+                }
+                if sql.contains("AVG(duration_sec)") {
+                    return Ok(dates
+                        .iter()
+                        .map(|d| format!(
+                            r#"{{"time_bucket":"{d}","value":10}}"#))
+                        .collect::<Vec<_>>()
+                        .join("\n"));
+                }
+                Ok("".into())
+            },
+            no_profile,
+        );
+
+        let expected = ["Dec 21", "Dec 28", "Jan 04"];
+        for (query, value_key) in [
+            ("{ eventsOverTime(range: QUARTER) { bucket group value } }", "eventsOverTime"),
+            ("{ usersOverTime(range: QUARTER) { bucket value } }", "usersOverTime"),
+            ("{ sessionsOverTime(range: QUARTER) { bucket value } }", "sessionsOverTime"),
+            ("{ avgSessionDuration(range: QUARTER) { bucket value } }", "avgSessionDuration"),
+        ] {
+            let resp = schema.execute(query).await;
+            assert!(resp.errors.is_empty(), "{value_key} errors: {:?}", resp.errors);
+            let data = resp.data.into_json().unwrap();
+            let points = data[value_key].as_array().unwrap();
+            assert_eq!(points.len(), 3, "{value_key}");
+            for (index, point) in points.iter().enumerate() {
+                assert_eq!(point["bucket"], expected[index], "{value_key}");
+                let expected_value = if value_key == "avgSessionDuration" { 10.0 } else { 7.0 };
+                assert_eq!(point["value"], expected_value, "{value_key}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn quarter_rollup_rejects_unreadable_date_bucket() {
+        let schema = build_schema(
+            |sql| {
+                if sql.contains("event_type") {
+                    return Ok(r#"{"time_bucket":"Jan 05","event_type":"page_view","value":1}"#.into());
+                }
+                Ok("".into())
+            },
+            no_profile,
+        );
+        let resp = schema
+            .execute(r#"{ eventsOverTime(range: QUARTER) { bucket group value } }"#)
+            .await;
+        assert!(!resp.errors.is_empty(), "unreadable date must return an error");
+    }
+
+    #[tokio::test]
     async fn events_over_time_formats_epoch_millis_buckets() {
-        // Pinot may return epoch millis when substr transform runs after
+        // FlareDB may return epoch millis when substr transform runs after
         // TIMESTAMP type conversion. 1779804000000 = 2026-05-26 14:00 UTC.
         let schema = build_schema(
             |sql| {
