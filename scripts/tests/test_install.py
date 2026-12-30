@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Stubbed end-to-end checks for deploy/install.sh (no Docker daemon/network)."""
+import importlib.util
 import os
 import pathlib
 import re
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
+from unittest import mock
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 INSTALL = REPO_ROOT / 'deploy' / 'install.sh'
@@ -191,6 +194,24 @@ exit 0
         self.assertIn('123 million events within 4 GB', readme)
         self.assertNotIn('PENDING', readme)
         self.assertNotIn('12 GB', readme)
+
+    def test_verify_profiles_reference_runs_with_the_jobs_mini_batch_setting(self):
+        spec = importlib.util.spec_from_file_location(
+            'koral_verify', REPO_ROOT / 'deploy' / 'koral' / 'verify.py')
+        for shell, expected in (({}, 'true'),
+                                ({'KORAL_MINI_BATCH_ENABLED': 'false'}, 'false')):
+            with mock.patch.dict(os.environ, shell), mock.patch.object(sys, 'argv', ['verify.py']):
+                if not shell:
+                    os.environ.pop('KORAL_MINI_BATCH_ENABLED', None)
+                verify = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(verify)
+                commands = []
+                with mock.patch.object(verify.subprocess, 'run',
+                                       lambda command, **kwargs: commands.append(command)), \
+                        mock.patch.object(verify, 'read', lambda topic: []):
+                    verify.reference('profiles.sql', 'profile-updates')
+            self.assertIn(f'KORAL_MINI_BATCH_ENABLED={expected}', commands[0])
+            self.assertEqual(commands[0][-1], verify.KORAL_IMAGE)
 
     def test_existing_volume_hint_works_for_old_install_without_env(self):
         result, log = self.run_install(

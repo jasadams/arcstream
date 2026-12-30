@@ -38,8 +38,7 @@ version or different table layout does not carry over, so start with fresh volum
 if reusing them. A job's checkpoints are tied to its SQL, so also use fresh volumes after
 changing a job's SQL.
 
-The sessions and profiles jobs run with `KORAL_MINI_BATCH_ENABLED=true` (set in `deploy/.env`), so
-that sessions does not publish half-finished sessions and profiles keeps up with its input.
+The profiles job runs with `KORAL_MINI_BATCH_ENABLED=true` so that it keeps up with its input.
 
 ### Query API environment
 
@@ -77,7 +76,8 @@ restarts the profile job, then the identity and unified jobs, then the sessions 
 `subscription-check.mjs` (Node 22 or newer) subscribes to the query API's `profileUpdates` and `liveEvents` over
 `graphql-transport-ws` at `ws://localhost:3000/graphql/ws` and succeeds when both have delivered; it needs the producer running.
 
-`verify.py` (`KORAL_IMAGE` names the Koral image and defaults to the one in `deploy/.env`; `FLAREDB_URL` defaults to `http://localhost:8099`, which Compose publishes on localhost) checks:
+`verify.py` (`KORAL_IMAGE` names the Koral image and `KORAL_MINI_BATCH_ENABLED` the profiles
+reference run's setting, both defaulting to the values in `deploy/.env`; `FLAREDB_URL` defaults to `http://localhost:8099`, which Compose publishes on localhost) checks:
 
 1. Every raw event's `event_id` is in unified-events and every unified event has a raw event.
 2. The last profile per user in profile-updates equals the last profile of a fresh,

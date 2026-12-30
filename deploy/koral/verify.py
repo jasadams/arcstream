@@ -4,7 +4,8 @@ or job kill and restart loses no data"). Run from deploy/ with the event produce
 
     python3 koral/verify.py arcstream-koral
 
-Environment: KORAL_IMAGE (default: KORAL_IMAGE in deploy/.env), FLAREDB_URL (default http://localhost:8099).
+Environment: KORAL_IMAGE and KORAL_MINI_BATCH_ENABLED (defaults: their values in deploy/.env),
+FLAREDB_URL (default http://localhost:8099).
 
 0. Raw events the broker acknowledged: the distinct event_ids in raw-events number at least the
    exact acknowledged total the event producer prints in its final line (per run, summed).
@@ -58,6 +59,7 @@ def deploy_env(name):
 
 
 KORAL_IMAGE = os.environ.get("KORAL_IMAGE") or deploy_env("KORAL_IMAGE")
+MINI_BATCH = os.environ.get("KORAL_MINI_BATCH_ENABLED") or deploy_env("KORAL_MINI_BATCH_ENABLED")
 FLAREDB_URL = os.environ.get("FLAREDB_URL", "http://localhost:8099")
 TIME_DEPENDENT = {"events_1d", "events_7d", "events_30d", "events_90d", "avg_session_duration_sec", "action"}
 
@@ -94,9 +96,11 @@ def reference(sql_file, topic_name):
     with tempfile.TemporaryDirectory() as directory:
         job = pathlib.Path(directory) / "job.sql"
         job.write_text(sql)
+        # The same setting as the deployed profiles job (docker-compose.koral.yml).
+        settings = ["-e", f"KORAL_MINI_BATCH_ENABLED={MINI_BATCH}"] if sql_file == "profiles.sql" else []
         subprocess.run(
             ["docker", "run", "--rm", "--network", NETWORK, "-v", f"{job}:/job/job.sql:ro",
-             "--tmpfs", "/state", KORAL_IMAGE],
+             "--tmpfs", "/state", *settings, KORAL_IMAGE],
             check=True, capture_output=True,
         )
     return read(topic)
