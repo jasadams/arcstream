@@ -38,6 +38,9 @@ version or different table layout does not carry over, so start with fresh volum
 if reusing them. A job's checkpoints are tied to its SQL, so also use fresh volumes after
 changing a job's SQL.
 
+The sessions and profiles jobs run with `KORAL_MINI_BATCH_ENABLED=true` (set in `deploy/.env`), so
+that sessions does not publish half-finished sessions and profiles keeps up with its input.
+
 ### Query API environment
 
 The query API is configured with environment variables (the Compose file sets `FLAREDB_URL`, `KAFKA_BROKERS` and `ENABLE_PLAYGROUND`):

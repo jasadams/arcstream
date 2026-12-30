@@ -66,6 +66,7 @@ services:
       KORAL_READ_BUFFER_SIZE: "${KORAL_READ_BUFFER_SIZE:-8388608}"
       KORAL_STATE_MAX_MEMTABLE_SIZE: "${KORAL_STATE_MAX_MEMTABLE_SIZE:-16777216}"
       KORAL_STATE_MAX_JOURNAL_SIZE: "${KORAL_STATE_MAX_JOURNAL_SIZE:-536870912}"
+      KORAL_MINI_BATCH_ENABLED: "${KORAL_MINI_BATCH_ENABLED:-true}"
     volumes:
       - ./koral/sessions.sql:/job/job.sql:ro
       - koral-sessions-state:/state
@@ -86,6 +87,7 @@ services:
       KORAL_STATE_MAX_JOURNAL_SIZE: "${KORAL_STATE_MAX_JOURNAL_SIZE:-536870912}"
       KORAL_GROUP_CACHE: "${KORAL_GROUP_CACHE:-1000000}"
       KORAL_STATE_CACHE_SIZE: "${KORAL_STATE_CACHE_SIZE:-33554432}"
+      KORAL_MINI_BATCH_ENABLED: "${KORAL_MINI_BATCH_ENABLED:-true}"
     volumes:
       - ./koral/profiles.sql:/job/job.sql:ro
       - koral-profiles-state:/state

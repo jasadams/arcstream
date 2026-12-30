@@ -158,6 +158,7 @@ exit 0
             'KORAL_STATE_MAX_JOURNAL_SIZE': '536870912',
             'KORAL_GROUP_CACHE': '1000000',
             'KORAL_STATE_CACHE_SIZE': '33554432',
+            'KORAL_MINI_BATCH_ENABLED': 'true',
         }
         for key, value in defaults.items():
             self.assertIn(f'{key}={value}', env_text)
@@ -180,6 +181,11 @@ exit 0
                     self.assertIn(f'{key}: "${{{key}:-{defaults[key]}}}"', block, service)
                 else:
                     self.assertNotIn(key, block, service)
+            key = 'KORAL_MINI_BATCH_ENABLED'
+            if service in ('koral-sessions', 'koral-profiles'):
+                self.assertIn(f'{key}: "${{{key}:-{defaults[key]}}}"', block, service)
+            else:
+                self.assertNotIn(key, block, service)
         readme = (REPO_ROOT / 'README.md').read_text()
         self.assertIn('about 10 GB', readme)
         self.assertIn('123 million events within 4 GB', readme)
