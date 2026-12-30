@@ -54,6 +54,33 @@ fn humanize_event_type(raw: &str) -> &str {
     }
 }
 
+/// Hourly buckets arrive from the query API as full UTC timestamps (RFC 3339)
+/// because a 24-hour window touches 25 clock hours: the current hour is the
+/// same clock hour as the one 24 hours earlier, and ChartML merges bars that
+/// share a category label - which is what collapsed the current hour onto the
+/// same hour yesterday. The chart window is 24 distinct hours; this turns
+/// each timestamp into the viewer's local HH:00 so the current hour is its
+/// own bar. Daily and weekly buckets ("Dec 21") are not timestamps and pass
+/// through unchanged.
+fn format_bucket_label(bucket: &str) -> String {
+    let Ok(dt) = chrono::DateTime::parse_from_rfc3339(bucket) else {
+        return bucket.to_string();
+    };
+    #[cfg(feature = "hydrate")]
+    {
+        // The viewer's timezone only exists in the browser.
+        let millis = wasm_bindgen::JsValue::from_f64(dt.timestamp_millis() as f64);
+        let date = js_sys::Date::new(&millis);
+        return format!("{:02}:00", date.get_hours());
+    }
+    #[cfg(not(feature = "hydrate"))]
+    {
+        // Server and test builds have no viewer timezone; UTC keeps the
+        // output deterministic.
+        format!("{}:00", dt.format("%H"))
+    }
+}
+
 fn range_label(range: &TimeRange) -> &'static str {
     match range {
         TimeRange::Day => "24h",
@@ -78,7 +105,7 @@ fn build_stacked_bar_spec(data: &[GroupedTimeSeriesPoint]) -> String {
     for pt in data {
         rows_yaml.push_str(&format!(
             "    - bucket: \"{}\"\n      group: \"{}\"\n      value: {}\n",
-            pt.bucket, humanize_event_type(&pt.group), pt.value
+            format_bucket_label(&pt.bucket), humanize_event_type(&pt.group), pt.value
         ));
     }
     format!(
@@ -107,7 +134,7 @@ fn build_line_spec(data: &[TimeSeriesPoint], y_label: &str) -> String {
     for pt in data {
         rows_yaml.push_str(&format!(
             "    - bucket: \"{}\"\n      value: {}\n",
-            pt.bucket, pt.value
+            format_bucket_label(&pt.bucket), pt.value
         ));
     }
     format!(
@@ -600,5 +627,49 @@ mod tests {
                 other => panic!("{spec}\nrendered {other:?}"),
             }
         }
+    }
+
+    /// Hourly buckets are full UTC timestamps from the query API (a 24h
+    /// window touches 25 clock hours and ChartML merges equal category
+    /// labels). The specs must carry HH:00 labels, one per distinct hour,
+    /// so the current hour is its own bar. Native builds have no viewer
+    /// timezone and format in UTC; the browser build (hydrate) uses the JS
+    /// Date and the viewer's timezone.
+    #[test]
+    fn hourly_timestamp_buckets_become_hour_labels() {
+        let series = [
+            TimeSeriesPoint { bucket: "2026-12-31T13:00:00Z".into(), value: 1.0 },
+            TimeSeriesPoint { bucket: "2026-12-31T14:00:00Z".into(), value: 2.0 },
+        ];
+        let line = build_line_spec(&series, "");
+        assert!(line.contains("bucket: \"13:00\""), "{line}");
+        assert!(line.contains("bucket: \"14:00\""), "{line}");
+        assert!(!line.contains("2026-12-31"), "{line}");
+
+        let grouped = [GroupedTimeSeriesPoint {
+            bucket: "2026-12-31T14:00:00Z".into(),
+            group: "click".into(),
+            value: 3.0,
+        }];
+        let stacked = build_stacked_bar_spec(&grouped);
+        assert!(stacked.contains("bucket: \"14:00\""), "{stacked}");
+        assert!(!stacked.contains("2026-12-31"), "{stacked}");
+    }
+
+    /// Daily and weekly buckets are not timestamps and pass through
+    /// unchanged - the hourly fix must not touch them.
+    #[test]
+    fn daily_buckets_pass_through_unchanged() {
+        let series = [TimeSeriesPoint { bucket: "Dec 21".into(), value: 1.0 }];
+        let line = build_line_spec(&series, "");
+        assert!(line.contains("bucket: \"Dec 21\""), "{line}");
+
+        let grouped = [GroupedTimeSeriesPoint {
+            bucket: "Dec 21".into(),
+            group: "page_view".into(),
+            value: 1.0,
+        }];
+        let stacked = build_stacked_bar_spec(&grouped);
+        assert!(stacked.contains("bucket: \"Dec 21\""), "{stacked}");
     }
 }

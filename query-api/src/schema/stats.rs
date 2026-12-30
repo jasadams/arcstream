@@ -1,5 +1,5 @@
 use async_graphql::{Context, Enum, Object, SimpleObject};
-use chrono::{DurationRound, NaiveDate, Utc};
+use chrono::{DateTime, DurationRound, NaiveDate, SecondsFormat, Utc};
 use serde::Deserialize;
 use std::sync::Arc;
 
@@ -37,15 +37,6 @@ impl TimeRange {
             .duration_trunc(chrono::Duration::seconds(self.filter_bucket_seconds()))
             .unwrap_or(raw);
         floored.format("%Y-%m-%d %H:%M:%S").to_string()
-    }
-
-    fn bucket_granularity(self) -> &'static str {
-        match self {
-            TimeRange::Day => "hour",
-            TimeRange::Week => "day",
-            TimeRange::Month => "day",
-            TimeRange::Quarter => "week",
-        }
     }
 
     fn events_time_column(self) -> &'static str {
@@ -260,7 +251,6 @@ impl StatsQuery {
     ) -> async_graphql::Result<Vec<GroupedTimeSeriesPoint>> {
         let querier = ctx.data::<Arc<dyn FlareDBQuerier>>()?;
         let filter = range.events_filter();
-        let granularity = range.bucket_granularity();
         let time_col = range.events_time_column();
 
         // Room for every event_type in each bucket of the inclusive window.
@@ -298,11 +288,17 @@ impl StatsQuery {
                 })
                 .collect();
             rollup_grouped_to_weekly(daily).map_err(async_graphql::Error::new)
+        } else if matches!(range, TimeRange::Day) {
+            let pairs: Vec<(String, String, f64)> = rows
+                .into_iter()
+                .map(|r| (r.time_bucket, r.event_type, r.value))
+                .collect();
+            hourly_grouped_series(pairs).map_err(async_graphql::Error::new)
         } else {
             Ok(rows
                 .into_iter()
                 .map(|r| GroupedTimeSeriesPoint {
-                    bucket: format_time_bucket(&r.time_bucket, granularity),
+                    bucket: format_time_bucket(&r.time_bucket),
                     group: r.event_type,
                     value: r.value,
                 })
@@ -317,7 +313,6 @@ impl StatsQuery {
     ) -> async_graphql::Result<Vec<TimeSeriesPoint>> {
         let querier = ctx.data::<Arc<dyn FlareDBQuerier>>()?;
         let filter = range.events_filter();
-        let granularity = range.bucket_granularity();
         let time_col = range.events_time_column();
 
         let limit = range.query_limit();
@@ -348,11 +343,17 @@ impl StatsQuery {
                 .map(|r| TimeSeriesPoint { bucket: r.time_bucket, value: r.value })
                 .collect();
             rollup_to_weekly(daily).map_err(async_graphql::Error::new)
+        } else if matches!(range, TimeRange::Day) {
+            let pairs: Vec<(String, f64)> = rows
+                .into_iter()
+                .map(|r| (r.time_bucket, r.value))
+                .collect();
+            hourly_series(pairs).map_err(async_graphql::Error::new)
         } else {
             Ok(rows
                 .into_iter()
                 .map(|r| TimeSeriesPoint {
-                    bucket: format_time_bucket(&r.time_bucket, granularity),
+                    bucket: format_time_bucket(&r.time_bucket),
                     value: r.value,
                 })
                 .collect())
@@ -366,7 +367,6 @@ impl StatsQuery {
     ) -> async_graphql::Result<Vec<TimeSeriesPoint>> {
         let querier = ctx.data::<Arc<dyn FlareDBQuerier>>()?;
         let filter = range.sessions_filter();
-        let granularity = range.bucket_granularity();
         let time_col = range.sessions_time_column();
 
         let limit = range.query_limit();
@@ -397,11 +397,17 @@ impl StatsQuery {
                 .map(|r| TimeSeriesPoint { bucket: r.time_bucket, value: r.value })
                 .collect();
             rollup_to_weekly(daily).map_err(async_graphql::Error::new)
+        } else if matches!(range, TimeRange::Day) {
+            let pairs: Vec<(String, f64)> = rows
+                .into_iter()
+                .map(|r| (r.time_bucket, r.value))
+                .collect();
+            hourly_series(pairs).map_err(async_graphql::Error::new)
         } else {
             Ok(rows
                 .into_iter()
                 .map(|r| TimeSeriesPoint {
-                    bucket: format_time_bucket(&r.time_bucket, granularity),
+                    bucket: format_time_bucket(&r.time_bucket),
                     value: r.value,
                 })
                 .collect())
@@ -415,7 +421,6 @@ impl StatsQuery {
     ) -> async_graphql::Result<Vec<TimeSeriesPoint>> {
         let querier = ctx.data::<Arc<dyn FlareDBQuerier>>()?;
         let filter = range.sessions_filter();
-        let granularity = range.bucket_granularity();
         let time_col = range.sessions_time_column();
 
         let limit = range.query_limit();
@@ -449,11 +454,17 @@ impl StatsQuery {
                 })
                 .collect();
             rollup_avg_to_weekly(daily).map_err(async_graphql::Error::new)
+        } else if matches!(range, TimeRange::Day) {
+            let pairs: Vec<(String, f64)> = rows
+                .into_iter()
+                .map(|r| (r.time_bucket, (r.value * 10.0).round() / 10.0))
+                .collect();
+            hourly_series(pairs).map_err(async_graphql::Error::new)
         } else {
             Ok(rows
                 .into_iter()
                 .map(|r| TimeSeriesPoint {
-                    bucket: format_time_bucket(&r.time_bucket, granularity),
+                    bucket: format_time_bucket(&r.time_bucket),
                     value: (r.value * 10.0).round() / 10.0,
                 })
                 .collect())
@@ -556,35 +567,142 @@ impl StatsQuery {
     }
 }
 
-fn format_time_bucket(bucket: &str, granularity: &str) -> String {
-    use chrono::{DateTime, Utc};
+/// The 24 hourly buckets of the Day chart window: from the hour after the
+/// cutoff hour to the current hour, both inclusive. The cutoff hour is the
+/// same clock hour as the current one, and ChartML merges bars that share a
+/// category label, so charting it would put the current hour's events back
+/// on the leftmost bar. The SQL filter keeps the cutoff hour (the metric
+/// cards use the same filter); the chart simply does not chart it.
+fn hourly_chart_window() -> (DateTime<Utc>, DateTime<Utc>) {
+    let now = Utc::now();
+    let hour = chrono::Duration::hours(1);
+    let current_hour = now.duration_trunc(hour).unwrap_or(now);
+    let cutoff_hour = (now - chrono::Duration::hours(24))
+        .duration_trunc(hour)
+        .unwrap_or(now - chrono::Duration::hours(24));
+    (cutoff_hour + hour, current_hour)
+}
 
+/// Parses a raw FlareDB hour bucket into a UTC timestamp. FlareDB returns
+/// hour buckets either as epoch millis (when the substr transform runs
+/// after TIMESTAMP type conversion) or as "YYYY-MM-DD HH[:MM:SS]" strings.
+/// Minutes and seconds, if present, are dropped: buckets are hourly.
+fn parse_hour_bucket(bucket: &str) -> Option<DateTime<Utc>> {
+    if bucket.len() >= 13 && bucket.bytes().all(|b| b.is_ascii_digit()) {
+        return DateTime::<Utc>::from_timestamp_millis(bucket.parse().ok()?);
+    }
+    let date = NaiveDate::parse_from_str(bucket.get(..10)?, "%Y-%m-%d").ok()?;
+    let hour: u32 = bucket.get(11..13)?.parse().ok()?;
+    let naive = date.and_hms_opt(hour, 0, 0)?;
+    Some(DateTime::from_naive_utc_and_offset(naive, Utc))
+}
+
+/// Builds a Day-range series for the time charts: one point per hour of the
+/// chart window, buckets as full UTC timestamps (RFC 3339), and hours
+/// without events filled with zero so the axis has no jumps. Rows outside
+/// the window (the cutoff hour, kept by the SQL filter) are not charted.
+/// An empty result stays empty so the page shows "No data".
+fn hourly_series(rows: Vec<(String, f64)>) -> Result<Vec<TimeSeriesPoint>, String> {
+    use std::collections::BTreeMap;
+
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (first, last) = hourly_chart_window();
+    let mut values: BTreeMap<DateTime<Utc>, f64> = BTreeMap::new();
+    for (bucket, value) in rows {
+        let hour = parse_hour_bucket(&bucket)
+            .and_then(|dt| dt.duration_trunc(chrono::Duration::hours(1)).ok())
+            .ok_or_else(|| format!("unreadable hour bucket {bucket:?}"))?;
+        if hour >= first && hour <= last {
+            values.entry(hour).or_insert(value);
+        }
+    }
+    let mut points = Vec::with_capacity(24);
+    let mut hour = first;
+    while hour <= last {
+        points.push(TimeSeriesPoint {
+            bucket: hour.to_rfc3339_opts(SecondsFormat::Secs, true),
+            value: *values.get(&hour).unwrap_or(&0.0),
+        });
+        hour += chrono::Duration::hours(1);
+    }
+    Ok(points)
+}
+
+/// Builds the Day-range grouped series for the Events chart: one point per
+/// event type per hour of the chart window. Hours without events get a zero
+/// point for every event type seen in the result, so the axis has no jumps
+/// and the legend stays stable. An empty result stays empty ("No data").
+fn hourly_grouped_series(
+    rows: Vec<(String, String, f64)>,
+) -> Result<Vec<GroupedTimeSeriesPoint>, String> {
+    use std::collections::BTreeMap;
+
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (first, last) = hourly_chart_window();
+    let mut by_hour: BTreeMap<DateTime<Utc>, Vec<(String, f64)>> = BTreeMap::new();
+    let mut groups: Vec<String> = Vec::new();
+    for (bucket, group, value) in rows {
+        let hour = parse_hour_bucket(&bucket)
+            .and_then(|dt| dt.duration_trunc(chrono::Duration::hours(1)).ok())
+            .ok_or_else(|| format!("unreadable hour bucket {bucket:?}"))?;
+        if !groups.contains(&group) {
+            groups.push(group.clone());
+        }
+        if hour >= first && hour <= last {
+            by_hour.entry(hour).or_default().push((group, value));
+        }
+    }
+    let mut points = Vec::new();
+    let mut hour = first;
+    while hour <= last {
+        let stamp = hour.to_rfc3339_opts(SecondsFormat::Secs, true);
+        match by_hour.remove(&hour) {
+            Some(hour_rows) => {
+                for (group, value) in hour_rows {
+                    points.push(GroupedTimeSeriesPoint {
+                        bucket: stamp.clone(),
+                        group,
+                        value,
+                    });
+                }
+            }
+            None => {
+                for group in &groups {
+                    points.push(GroupedTimeSeriesPoint {
+                        bucket: stamp.clone(),
+                        group: group.clone(),
+                        value: 0.0,
+                    });
+                }
+            }
+        }
+        hour += chrono::Duration::hours(1);
+    }
+    Ok(points)
+}
+
+/// Formats daily and weekly buckets for display ("Dec 21"). Hourly buckets
+/// no longer reach this function: the Day range returns full UTC timestamps
+/// that the dashboard formats in the viewer's timezone, because a 24-hour
+/// window touches 25 clock hours and ChartML merges equal category labels.
+fn format_time_bucket(bucket: &str) -> String {
+    // FlareDB may return epoch millis when the substr transform runs after
+    // TIMESTAMP type conversion.
     if bucket.len() >= 13 && bucket.bytes().all(|b| b.is_ascii_digit()) {
         if let Ok(millis) = bucket.parse::<i64>() {
             if let Some(dt) = DateTime::<Utc>::from_timestamp_millis(millis) {
-                return match granularity {
-                    "hour" => dt.format("%H:00").to_string(),
-                    _ => dt.format("%b %d").to_string(),
-                };
+                return dt.format("%b %d").to_string();
             }
         }
     }
 
-    match granularity {
-        "hour" => {
-            if bucket.len() >= 13 {
-                format!("{}:00", &bucket[11..13])
-            } else {
-                bucket.to_string()
-            }
-        }
-        _ => {
-            use chrono::NaiveDate;
-            NaiveDate::parse_from_str(&bucket[..10.min(bucket.len())], "%Y-%m-%d")
-                .map(|d| d.format("%b %d").to_string())
-                .unwrap_or_else(|_| bucket.to_string())
-        }
-    }
+    NaiveDate::parse_from_str(&bucket[..10.min(bucket.len())], "%Y-%m-%d")
+        .map(|d| d.format("%b %d").to_string())
+        .unwrap_or_else(|_| bucket.to_string())
 }
 
 fn parse_date_bucket(bucket: &str) -> Result<NaiveDate, String> {

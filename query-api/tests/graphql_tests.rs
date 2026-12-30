@@ -826,15 +826,33 @@ mod schema_tests {
         assert_eq!(node["avgSessionDurationSec"], 180.0);
     }
 
+    /// The current hour truncated to the hour, in UTC. The query API builds
+    /// its chart window from its own `Utc::now()`; tests built from the same
+    /// call agree on the hour except within the first/last millisecond of it.
+    fn current_hour_utc() -> chrono::DateTime<chrono::Utc> {
+        let now = chrono::Utc::now();
+        chrono::DateTime::from_timestamp_millis(now.timestamp_millis() / 3_600_000 * 3_600_000)
+            .expect("valid timestamp")
+    }
+
+    /// Hour buckets are returned as full UTC timestamps, never bare hours:
+    /// a 24h window touches 25 clock hours and ChartML merges equal category
+    /// labels, which collapsed the current hour onto the same hour yesterday.
     #[tokio::test]
     async fn events_over_time_formats_iso_hour_buckets() {
+        let current_hour = current_hour_utc();
+        let hour = chrono::Duration::hours(1);
         let schema = build_schema(
-            |sql| {
+            move |sql| {
                 if sql.contains("event_hour") {
                     return Ok(
-                        r#"{"time_bucket":"2026-05-26 14","event_type":"page_view","value":100}
-{"time_bucket":"2026-05-26 15","event_type":"page_view","value":200}"#
-                            .into(),
+                        format!(
+                            r#"{{"time_bucket":"{}","event_type":"page_view","value":200}}
+{{"time_bucket":"{}","event_type":"page_view","value":100}}"#,
+                            (current_hour - hour).format("%Y-%m-%d %H"),
+                            current_hour.format("%Y-%m-%d %H"),
+                        )
+                        .into(),
                     );
                 }
                 Ok("".into())
@@ -849,29 +867,50 @@ mod schema_tests {
         assert!(resp.errors.is_empty(), "errors: {:?}", resp.errors);
         let data = resp.data.into_json().unwrap();
         let events = &data["eventsOverTime"];
-        assert_eq!(events[0]["bucket"], "14:00");
-        assert_eq!(events[1]["bucket"], "15:00");
+        // The 24-hour chart window: from the hour after the cutoff hour to
+        // the current hour, each bucket a full UTC timestamp.
+        let points = events.as_array().unwrap();
+        assert_eq!(points.len(), 24, "{points:?}");
+        for (i, point) in points.iter().enumerate() {
+            let expected = current_hour - hour * 23 + hour * i as i32;
+            assert_eq!(
+                point["bucket"].as_str().unwrap(),
+                expected.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                "bucket {i}"
+            );
+        }
+        let value_at = |stamp: chrono::DateTime<chrono::Utc>| {
+            let bucket = stamp.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            points
+                .iter()
+                .find(|p| p["bucket"].as_str() == Some(bucket.as_str()))
+                .map(|p| p["value"].as_f64().unwrap())
+        };
+        assert_eq!(value_at(current_hour), Some(100.0));
+        assert_eq!(value_at(current_hour - hour), Some(200.0));
     }
 
     #[tokio::test]
     async fn every_range_and_chart_keeps_newest_bucket() {
         let start = chrono::NaiveDate::from_ymd_opt(2026, 10, 6).unwrap();
+        let current_hour = current_hour_utc();
+        let hour = chrono::Duration::hours(1);
+        // The DAY chart keeps the newest bucket - the current hour - as its
+        // own point. The mock also returns the cutoff hour (the same clock
+        // hour, 24 hours back): the SQL filter keeps it for the metric cards
+        // but the 24-hour chart window does not.
+        let day_newest = current_hour.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         let cases: [(&str, usize, String, String); 4] = [
-            ("DAY", 25, "2026-05-26".into(), "00:00".into()),
+            ("DAY", 25, "2026-05-26".into(), day_newest),
             ("WEEK", 8, "2026-12-21".into(), "Dec 28".into()),
             ("MONTH", 31, "2027-01-01".into(), "Jan 31".into()),
             ("QUARTER", 91, start.format("%Y-%m-%d").to_string(), "Jan 04".into()),
         ];
         for (range, count, first, newest_label) in cases {
             let buckets: Vec<String> = if range == "DAY" {
+                // 25 hours: the cutoff hour through the current hour.
                 (0..count)
-                    .map(|i| {
-                        if i < 24 {
-                            format!("2026-05-26 {i:02}")
-                        } else {
-                            "2026-05-27 00".to_string()
-                        }
-                    })
+                    .map(|i| (current_hour + hour * (i as i32 - 24)).format("%Y-%m-%d %H").to_string())
                     .collect()
             } else {
                 let first_date = chrono::NaiveDate::parse_from_str(&first, "%Y-%m-%d").unwrap();
@@ -1014,14 +1053,21 @@ mod schema_tests {
     #[tokio::test]
     async fn events_over_time_formats_epoch_millis_buckets() {
         // FlareDB may return epoch millis when substr transform runs after
-        // TIMESTAMP type conversion. 1779804000000 = 2026-05-26 14:00 UTC.
+        // TIMESTAMP type conversion. They must come back as full UTC
+        // timestamps like the string buckets do.
+        let current_hour = current_hour_utc();
+        let hour = chrono::Duration::hours(1);
+        let prev_millis = (current_hour - hour).timestamp_millis();
+        let current_millis = current_hour.timestamp_millis();
         let schema = build_schema(
-            |sql| {
+            move |sql| {
                 if sql.contains("event_hour") {
                     return Ok(
-                        r#"{"time_bucket":"1779804000000","event_type":"page_view","value":100}
-{"time_bucket":"1779807600000","event_type":"page_view","value":200}"#
-                            .into(),
+                        format!(
+                            r#"{{"time_bucket":"{prev_millis}","event_type":"page_view","value":100}}
+{{"time_bucket":"{current_millis}","event_type":"page_view","value":200}}"#
+                        )
+                        .into(),
                     );
                 }
                 Ok("".into())
@@ -1036,7 +1082,99 @@ mod schema_tests {
         assert!(resp.errors.is_empty(), "errors: {:?}", resp.errors);
         let data = resp.data.into_json().unwrap();
         let events = &data["eventsOverTime"];
-        assert_eq!(events[0]["bucket"], "14:00", "epoch millis should be formatted as HH:00");
-        assert_eq!(events[1]["bucket"], "15:00", "epoch millis should be formatted as HH:00");
+        let points = events.as_array().unwrap();
+        assert_eq!(points.len(), 24, "{points:?}");
+        let value_at = |stamp: chrono::DateTime<chrono::Utc>| {
+            let bucket = stamp.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            points
+                .iter()
+                .find(|p| p["bucket"].as_str() == Some(bucket.as_str()))
+                .map(|p| p["value"].as_f64().unwrap())
+        };
+        assert_eq!(
+            value_at(current_hour - hour),
+            Some(100.0),
+            "epoch millis should become the hour's full UTC timestamp"
+        );
+        assert_eq!(
+            value_at(current_hour),
+            Some(200.0),
+            "epoch millis should become the hour's full UTC timestamp"
+        );
+    }
+
+    /// Reproduces the 24h chart bug: bare "%H:00" labels made the current
+    /// hour indistinguishable from the same hour yesterday, and ChartML
+    /// merges equal category labels, so the two collapsed onto one bar. The
+    /// hourly series must cover the 24-hour chart window - the hour after
+    /// the cutoff hour through the current hour - with full UTC timestamps,
+    /// and fill hours without events with zero. The cutoff hour itself is
+    /// kept by the SQL filter (the metric cards use the same filter) but is
+    /// the same clock hour as the current one, so it is not charted.
+    #[tokio::test]
+    async fn hourly_series_fills_empty_hours_and_drops_the_cutoff_hour() {
+        let current_hour = current_hour_utc();
+        let hour = chrono::Duration::hours(1);
+        let cutoff_hour = current_hour - hour * 24;
+        let schema = build_schema(
+            move |sql| {
+                if sql.contains("COUNT(*) AS value") {
+                    let rows = [
+                        (cutoff_hour, 999.0),
+                        (current_hour - hour, 200.0),
+                        (current_hour, 100.0),
+                    ];
+                    let body = rows
+                        .iter()
+                        .map(|(dt, value)| {
+                            format!(
+                                r#"{{"time_bucket":"{}","value":{value}}}"#,
+                                dt.format("%Y-%m-%d %H")
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    return Ok(body);
+                }
+                Ok("".into())
+            },
+            no_profile,
+        );
+
+        let resp = schema
+            .execute(r#"{ sessionsOverTime(range: DAY) { bucket value } }"#)
+            .await;
+
+        assert!(resp.errors.is_empty(), "errors: {:?}", resp.errors);
+        let data = resp.data.into_json().unwrap();
+        let points = data["sessionsOverTime"].as_array().unwrap();
+
+        // 24 buckets, oldest first: the hour after the cutoff hour through
+        // the current hour, each a full UTC timestamp.
+        assert_eq!(points.len(), 24, "{points:?}");
+        for (i, point) in points.iter().enumerate() {
+            let expected = cutoff_hour + hour * (i as i32 + 1);
+            assert_eq!(
+                point["bucket"].as_str().unwrap(),
+                expected.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                "bucket {i}"
+            );
+        }
+
+        let value_at = |stamp: chrono::DateTime<chrono::Utc>| {
+            let bucket = stamp.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            points
+                .iter()
+                .find(|p| p["bucket"].as_str() == Some(bucket.as_str()))
+                .map(|p| p["value"].as_f64().unwrap())
+        };
+        assert_eq!(value_at(current_hour), Some(100.0));
+        assert_eq!(value_at(current_hour - hour), Some(200.0));
+        // Hours with no events show as zero, so the axis has no jumps.
+        assert_eq!(value_at(cutoff_hour + hour * 12), Some(0.0));
+        // The cutoff hour is not charted, so its value appears nowhere.
+        assert!(points
+            .iter()
+            .all(|p| p["value"].as_f64().unwrap() != 999.0));
     }
 }
