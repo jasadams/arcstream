@@ -195,7 +195,7 @@ exit 0
         self.assertNotIn('PENDING', readme)
         self.assertNotIn('12 GB', readme)
 
-    def test_verify_profiles_reference_runs_with_the_jobs_mini_batch_setting(self):
+    def test_verify_reference_runs_use_each_jobs_mini_batch_setting(self):
         spec = importlib.util.spec_from_file_location(
             'koral_verify', REPO_ROOT / 'deploy' / 'koral' / 'verify.py')
         for shell, expected in (({}, 'true'),
@@ -210,8 +210,10 @@ exit 0
                                        lambda command, **kwargs: commands.append(command)), \
                         mock.patch.object(verify, 'read', lambda topic: []):
                     verify.reference('profiles.sql', 'profile-updates')
+                    verify.reference('sessions.sql', 'session-events')
             self.assertIn(f'KORAL_MINI_BATCH_ENABLED={expected}', commands[0])
             self.assertEqual(commands[0][-1], verify.KORAL_IMAGE)
+            self.assertNotIn('KORAL_MINI_BATCH_ENABLED', ' '.join(commands[1]))
 
     def test_existing_volume_hint_works_for_old_install_without_env(self):
         result, log = self.run_install(
