@@ -185,7 +185,7 @@ exit 0
                 else:
                     self.assertNotIn(key, block, service)
             key = 'KORAL_MINI_BATCH_ENABLED'
-            if service in ('koral-sessions', 'koral-profiles'):
+            if service == 'koral-profiles':
                 self.assertIn(f'{key}: "${{{key}:-{defaults[key]}}}"', block, service)
             else:
                 self.assertNotIn(key, block, service)
