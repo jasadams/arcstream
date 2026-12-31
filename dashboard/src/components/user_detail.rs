@@ -52,7 +52,10 @@ fn profile_for_route(
 
 fn format_completed_duration(value: Option<f64>) -> String {
     value
-        .map(|seconds| format!("{seconds}s"))
+        .map(|seconds| {
+            let total = seconds.round() as u64;
+            format!("{}m {}s", total / 60, total % 60)
+        })
         .unwrap_or_else(|| "—".into())
 }
 
@@ -486,8 +489,9 @@ mod completed_duration_tests {
     #[test]
     fn incomplete_and_zero_length_completed_sessions_are_distinct() {
         assert_eq!(format_completed_duration(None), "—");
-        assert_eq!(format_completed_duration(Some(0.0)), "0s");
-        assert_eq!(format_completed_duration(Some(2.125)), "2.125s");
+        assert_eq!(format_completed_duration(Some(0.0)), "0m 0s");
+        assert_eq!(format_completed_duration(Some(2.125)), "0m 2s");
+        assert_eq!(format_completed_duration(Some(1417.57125)), "23m 38s");
     }
 
     fn event(id: &str, canonical: &str, tenant: &str, second: u32) -> EventRow {
