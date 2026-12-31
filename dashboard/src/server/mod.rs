@@ -26,3 +26,5 @@ pub struct AppState {
     pub query_api_url: String,
     pub http: reqwest::Client,
 }
+#[cfg(feature = "ssr")]
+pub mod pkg;

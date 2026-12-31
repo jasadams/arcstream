@@ -7,9 +7,8 @@ async fn main() {
     use axum::routing::get;
     use leptos::prelude::*;
     use leptos_axum::{generate_route_list, LeptosRoutes};
-    use tower_http::services::ServeDir;
     use dashboard::app::{App, shell};
-    use dashboard::server::AppState;
+    use dashboard::server::{pkg::pkg_routes, AppState};
 
     let app_state = AppState {
         query_api_url: std::env::var("QUERY_API_URL")
@@ -23,13 +22,10 @@ async fn main() {
     let routes = generate_route_list(App);
 
     let pkg_dir = format!("{}/{}", leptos_options.site_root, leptos_options.site_pkg_dir);
-    let pkg_service = ServeDir::new(&pkg_dir)
-        .precompressed_br()
-        .precompressed_gzip();
 
     let app = Router::new()
         .route("/health", get(|| async { "ok" }))
-        .nest_service("/pkg", pkg_service)
+        .nest_service("/pkg", pkg_routes(&pkg_dir))
         .leptos_routes_with_context(
             &leptos_options,
             routes,
